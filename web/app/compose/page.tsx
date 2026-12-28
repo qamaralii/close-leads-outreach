@@ -2,10 +2,10 @@ import { requireMember } from "@/lib/auth";
 import { loadContactDirectory } from "@/lib/contact-directory";
 import { syncJobFields, type SyncJob } from "@/lib/lead-sync";
 import { Composer } from "./ui";
-import { Navigation } from "../navigation";
+import { AppShell } from "../shell";
 
 export default async function Page() {
-  const { db } = await requireMember();
+  const { db, user } = await requireMember();
   const [directory, latestSync, successSync, activeSync] = await Promise.all([
     loadContactDirectory(db, new URLSearchParams(), true),
     db.from("close_lead_sync_jobs").select(syncJobFields).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
@@ -18,17 +18,20 @@ export default async function Page() {
   const initialSync = !latestSync.error && !successSync.error && !activeSync.error
     ? { job: (activeSync.data ?? latestSync.data) as SyncJob | null, lastSuccess: successSync.data as SyncJob | null }
     : undefined;
+
   return (
-    <>
-      <Navigation current="compose" />
-      <div className="page-heading">
+    <AppShell
+      userEmail={user.email ?? ""}
+      crumbs={[{ label: "Campaigns", href: "/" }, { label: "New campaign" }]}
+      hideNewButton
+    >
+      <div className="page-head">
         <div>
-          <div className="eyebrow">New campaign</div>
           <h1>Create a campaign</h1>
-          <p>Select your contacts and write a message, then review before sending.</p>
+          <p>Choose your recipients from Close, craft your message, and review every email before sending.</p>
         </div>
       </div>
       <Composer initialDirectory={initialDirectory} initialSync={initialSync} />
-    </>
+    </AppShell>
   );
 }

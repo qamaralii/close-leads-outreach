@@ -26,6 +26,9 @@ test("contact API sends allowlisted server ordering, search and pagination to Po
   await contactDirectoryQuery(db, new URLSearchParams({ page: "-1", direction: "invalid" }));
   assert.equal(requested?.searchParams.get("order"), "name_sort.asc.nullslast,contact_key.asc");
   assert.equal(requested?.searchParams.get("offset"), "0");
+  await contactDirectoryQuery(db, new URLSearchParams({ hasEmail: "1" }));
+  assert.match(requested!.search, /email=not\.is\.null/);
+  assert.match(requested!.search, /email=neq\./);
 });
 
 test("contact view sorts timestamp instants and retains underlying membership RLS", async () => {

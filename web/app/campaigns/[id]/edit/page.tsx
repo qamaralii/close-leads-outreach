@@ -6,7 +6,7 @@ import { requestSchema } from "@/lib/preview";
 import { loadContactDirectory } from "@/lib/contact-directory";
 import { syncJobFields, type SyncJob } from "@/lib/lead-sync";
 import { Composer } from "../../../compose/ui";
-import { Navigation } from "../../../navigation";
+import { AppShell } from "../../../shell";
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { db, user } = await requireMember();
@@ -24,21 +24,41 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   if (!campaign) notFound();
   if (campaign.status !== "draft") redirect(`/campaigns/${id}`);
   const request = requestSchema.safeParse(campaign.app_request);
-  if (!request.success) return <><Navigation current="campaigns" /><p className="error">This legacy draft has no saved composer selection. Individual messages can still be edited on the review page.</p><Link href={`/campaigns/${id}`}>Back to review</Link></>;
+  if (!request.success) {
+    return (
+      <AppShell
+        userEmail={user.email ?? ""}
+        crumbs={[{ label: "Campaigns", href: "/" }, { label: "Review", href: `/campaigns/${id}` }, { label: "Edit draft" }]}
+      >
+        <section className="card">
+          <p className="error">
+            This legacy draft has no saved composer selection. Individual messages can still be edited on the review page.
+          </p>
+          <Link className="button secondary" href={`/campaigns/${id}`}>
+            Back to review
+          </Link>
+        </section>
+      </AppShell>
+    );
+  }
   const initialDirectory = !directory.error && directory.data
     ? { contacts: directory.data, count: directory.count, summary: directory.summary }
     : undefined;
   const initialSync = !latestSync.error && !successSync.error && !activeSync.error
     ? { job: (activeSync.data ?? latestSync.data) as SyncJob | null, lastSuccess: successSync.data as SyncJob | null }
     : undefined;
+
   return (
-    <>
-      <Navigation current="campaigns" />
-      <div className="page-heading">
+    <AppShell
+      userEmail={user.email ?? ""}
+      crumbs={[{ label: "Campaigns", href: "/" }, { label: `Draft v${campaign.revision}`, href: `/campaigns/${id}` }, { label: "Edit" }]}
+      hideNewButton
+    >
+      <div className="page-head">
         <div>
-          <div className="eyebrow">Edit draft · Version {campaign.revision}</div>
+          <span className="eyebrow">Edit draft · Version {campaign.revision}</span>
           <h1>Edit campaign</h1>
-          <p>Update contacts and templates, then review again. Sender: {campaign.sender_mailbox_snapshot}</p>
+          <p>Update contacts, content, or delivery defaults, then review again. Sender: {campaign.sender_mailbox_snapshot}</p>
         </div>
       </div>
       <Composer
@@ -47,6 +67,6 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         initialDirectory={initialDirectory}
         initialSync={initialSync}
       />
-    </>
+    </AppShell>
   );
 }

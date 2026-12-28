@@ -1,2 +1,23 @@
+import Link from "next/link";
 import { AuthForm } from "../auth/form";
-export default function Page() { return <section className="auth"><div className="auth-intro"><span className="eyebrow">Welcome back</span><h1>Sign in to Outreach</h1><p>Build considered campaigns, review every message, and send through your connected Outlook account.</p></div><AuthForm mode="login" /><p className="auth-footer"><a href="/auth/reset">Forgot your password?</a><span>Access is by invitation only.</span></p></section>; }
+import { IntugleLogo } from "../brand";
+
+export default function Page() {
+  return (
+    <div className="auth-shell">
+      <section className="auth">
+        <div className="auth-brand">
+          <IntugleLogo />
+          <span>OUTREACH</span>
+        </div>
+        <h1>Sign in</h1>
+        <p>Compose personalized campaigns, review every message, and send through your connected Outlook account.</p>
+        <AuthForm mode="login" />
+        <p className="auth-footer">
+          <Link href="/auth/reset">Forgot your password?</Link>
+          <span className="muted">Invite-only workspace</span>
+        </p>
+      </section>
+    </div>
+  );
+}

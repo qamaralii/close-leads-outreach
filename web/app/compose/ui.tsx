@@ -15,13 +15,53 @@ import {
   MAX_PLAIN_BODY_LENGTH,
 } from "@/lib/html-email";
 
-type Contact = { close_lead_id: string; contact_name: string | null; company_name: string | null; email: string | null; close_created_at: string | null };
-type Draft = { id: string; revision: number; requestId: string; leadIds: string[]; subject: string; body: string; isHtml?: boolean; cc?: string[]; attachmentIds?: string[]; inlineAttachmentIds?: string[]; savedContacts?: { close_lead_id: string; recipient_name: string | null; recipient_email: string }[] };
+type Contact = {
+  contact_key: string;
+  close_lead_id: string;
+  close_contact_id: string | null;
+  contact_name: string | null;
+  contact_title: string | null;
+  company_name: string | null;
+  email: string | null;
+  email_type: string | null;
+  is_primary_contact: boolean;
+  close_created_at: string | null;
+};
+type Draft = {
+  id: string;
+  revision: number;
+  requestId: string;
+  leadIds: string[];
+  subject: string;
+  body: string;
+  isHtml?: boolean;
+  cc?: string[];
+  attachmentIds?: string[];
+  inlineAttachmentIds?: string[];
+  savedContacts?: { contact_key?: string | null; close_lead_id: string; recipient_name: string | null; recipient_email: string }[];
+};
+
+function formatSelectedLabel(name: string | null | undefined, email: string | null | undefined, fallback: string) {
+  const cleanName = name?.trim();
+  const cleanEmail = email?.trim();
+  if (cleanName && cleanEmail) return `${cleanName} (${cleanEmail})`;
+  return cleanName || cleanEmail || fallback;
+}
 
 export function Composer({ draft }: { draft?: Draft }) {
   const router = useRouter();
   const [contacts, setContacts] = useState<Contact[]>([]), [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
-  const [selectedDetails, setSelectedDetails] = useState<Record<string, string>>(() => Object.fromEntries((draft?.savedContacts ?? []).map(c => [c.close_lead_id, c.recipient_name || c.recipient_email])));
+  const [selectedDetails, setSelectedDetails] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      (draft?.savedContacts ?? []).flatMap(c => {
+        const label = formatSelectedLabel(c.recipient_name, c.recipient_email, c.contact_key || c.close_lead_id);
+        const entries: [string, string][] = [];
+        if (c.contact_key) entries.push([c.contact_key, label]);
+        entries.push([c.close_lead_id, label]);
+        return entries;
+      }),
+    ),
+  );
   const [q, setQ] = useState(""), [page, setPage] = useState(0), [count, setCount] = useState(0);
   const [pageJump, setPageJump] = useState("1");
   const [sort, setSort] = useState<ContactSort>("name"), [direction, setDirection] = useState<SortDirection>("asc");
@@ -57,7 +97,10 @@ export function Composer({ draft }: { draft?: Draft }) {
           if (page > maxPage) setPage(maxPage);
           setSelectedDetails(current => {
             const next = { ...current };
-            for (const contact of data.contacts as Contact[]) if (Object.hasOwn(next, contact.close_lead_id)) next[contact.close_lead_id] = contact.contact_name || contact.email || contact.close_lead_id;
+            for (const contact of data.contacts as Contact[]) {
+              const key = contact.contact_key || contact.close_lead_id;
+              if (Object.hasOwn(next, key)) next[key] = formatSelectedLabel(contact.contact_name, contact.email, key);
+            }
             return next;
           });
         }
@@ -134,7 +177,7 @@ export function Composer({ draft }: { draft?: Draft }) {
 
   const samplePreviewHtml = useMemo(() => {
     if (!isHtml) return "";
-    const firstSelected = contacts.find(c => selected.includes(c.close_lead_id));
+    const firstSelected = contacts.find(c => selected.includes(c.contact_key || c.close_lead_id) || selected.includes(c.close_lead_id));
     const sampleFirst = firstSelected?.contact_name?.trim().split(/\s+/)[0] || "Alex";
     const sampleCompany = firstSelected?.company_name?.trim() || "Acme Corp";
     return body.replace(/(?<!\{)\{\{\s*(first_name|company)\s*\}\}(?!\})/g, (_, key: string) =>
@@ -180,15 +223,15 @@ export function Composer({ draft }: { draft?: Draft }) {
         <label>Order<select value={direction} onChange={e => { setDirection(e.target.value as SortDirection); setPage(0); }}><option value="asc">{sort === "created" ? "Oldest first" : "A–Z"}</option><option value="desc">{sort === "created" ? "Newest first" : "Z–A"}</option></select></label>
       </div>
       <div className="selection-bar"><span aria-live="polite"><strong>{selected.length} selected</strong><span>Up to 1,000 contacts</span></span><button className="quiet" disabled={pending || !selected.length} onClick={() => { setSelected([]); setSelectedDetails({}); edited(); }}>Clear all</button></div>
-      {!!selected.length && <details className="selected-contacts"><summary>Review selected contacts <span>{selected.length}</span></summary><ul>{selected.map(id => { const name = selectedDetails[id] || contacts.find(c => c.close_lead_id === id)?.contact_name || contacts.find(c => c.close_lead_id === id)?.email || id; return <li key={id}><span>{name}</span><button className="quiet" disabled={pending} aria-label={`Remove ${name}`} onClick={() => { setSelected(selected.filter(value => value !== id)); setSelectedDetails(current => { const next = { ...current }; delete next[id]; return next; }); edited(); }}>Remove</button></li>; })}</ul></details>}
+      {!!selected.length && <details className="selected-contacts"><summary>Review selected contacts <span>{selected.length}</span></summary><ul>{selected.map(id => { const match = contacts.find(c => (c.contact_key || c.close_lead_id) === id || c.close_lead_id === id); const name = selectedDetails[id] || (match ? formatSelectedLabel(match.contact_name, match.email, id) : id); return <li key={id}><span>{name}</span><button className="quiet" disabled={pending} aria-label={`Remove ${name}`} onClick={() => { setSelected(selected.filter(value => value !== id)); setSelectedDetails(current => { const next = { ...current }; delete next[id]; return next; }); edited(); }}>Remove</button></li>; })}</ul></details>}
       <p className="table-hint">Scroll the table to see more contacts and columns.</p>
       <div className="table-scroll contact-table" tabIndex={0} role="region" aria-label="Contact directory" aria-busy={loading}>
         {loading ? <div className="empty-state" role="status">Loading contacts…</div> : contactError ? <div className="empty-state"><p className="error" role="alert">{contactError}</p><button className="secondary" onClick={() => setRetry(retry + 1)}>Try again</button></div> : !contacts.length ? <div className="empty-state"><h2>{q ? "No matching contacts" : "No contacts to show"}</h2><p>{q ? "Try another name, company, or email." : "Imported Close contacts will appear here."}</p>{q && <button className="secondary" onClick={() => { setQ(""); setPage(0); }}>Clear search</button>}</div> :
-        <table><thead><tr><th><span aria-label="Selection">✓</span></th><th>Contact</th><th>Company</th><th title="Close lead creation date">Created in Close (UTC)</th></tr></thead><tbody>{contacts.map(c => <tr className={selected.includes(c.close_lead_id) ? "selected" : undefined} key={c.close_lead_id}>
-          <td><input aria-label={`Select ${c.contact_name || c.email || c.company_name || c.close_lead_id}`} title={!c.email ? "A valid email address is required" : undefined} type="checkbox" checked={selected.includes(c.close_lead_id)} disabled={pending || !c.email || (!selected.includes(c.close_lead_id) && selected.length >= 1000)} onChange={e => { setSelected(e.target.checked ? [...selected, c.close_lead_id] : selected.filter(id => id !== c.close_lead_id)); if (e.target.checked) setSelectedDetails(current => ({ ...current, [c.close_lead_id]: c.contact_name || c.email || c.close_lead_id })); edited(); }} /></td>
-          <td><span className="contact-name">{c.contact_name || "Unnamed contact"}</span><span className="contact-email">{c.email || "No email address"}</span></td><td className="contact-company">{c.company_name || "—"}</td>
+        <table><thead><tr><th><span aria-label="Selection">✓</span></th><th>Contact</th><th>Company</th><th title="Close lead creation date">Created in Close (UTC)</th></tr></thead><tbody>{contacts.map(c => { const rowKey = c.contact_key || c.close_lead_id; const legacySelected = c.is_primary_contact && selected.includes(c.close_lead_id); const checked = selected.includes(rowKey) || legacySelected; return <tr className={checked ? "selected" : undefined} key={rowKey}>
+          <td><input aria-label={`Select ${formatSelectedLabel(c.contact_name, c.email, rowKey)}`} title={!c.email ? "A valid email address is required" : undefined} type="checkbox" checked={checked} disabled={pending || !c.email || (!checked && selected.length >= 1000)} onChange={e => { if (e.target.checked) { setSelected([...selected, rowKey]); setSelectedDetails(current => ({ ...current, [rowKey]: formatSelectedLabel(c.contact_name, c.email, rowKey) })); } else { setSelected(selected.filter(id => id !== rowKey && !(legacySelected && id === c.close_lead_id))); setSelectedDetails(current => { const next = { ...current }; delete next[rowKey]; return next; }); } edited(); }} /></td>
+          <td><span className="contact-name">{c.contact_name || "Unnamed contact"}</span><span className="contact-email">{c.email || "No email address"}{c.email && c.email_type && <span className="email-type-tag">{c.email_type}</span>}</span></td><td className="contact-company">{c.company_name || "—"}</td>
           <td className="contact-date">{c.close_created_at ? <time dateTime={c.close_created_at} title={new Date(c.close_created_at).toISOString()}>{new Date(c.close_created_at).toLocaleDateString("en-GB", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" })}</time> : "—"}</td>
-        </tr>)}</tbody></table>}
+        </tr>; })}</tbody></table>}
       </div>
       <div className="pagination">
         <span>{loading ? "Updating contacts…" : contactError ? "Contacts unavailable" : `${count.toLocaleString()} contacts · Page ${page + 1} of ${totalPages}`}</span>

@@ -4,7 +4,7 @@ import { escapeHtml, MAX_HTML_BODY_LENGTH, MAX_PLAIN_BODY_LENGTH, validateHtmlEm
 
 export const requestSchema = z.object({
   requestId: z.uuid(),
-  leadIds: z.array(z.string().regex(/^lead_[A-Za-z0-9]+$/)).min(1).max(1000),
+  leadIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).min(1).max(1000),
   subject: z.string().min(1).max(998),
   body: z.string().min(1).max(MAX_HTML_BODY_LENGTH),
   isHtml: z.boolean().default(false),
@@ -27,7 +27,15 @@ export const requestSchema = z.object({
   }
 });
 
-export type Lead = { close_lead_id: string; company_name: string | null; contact_name: string | null; first_name: string | null; email: string | null };
+export type Lead = {
+  contact_key?: string | null;
+  close_lead_id: string;
+  close_contact_id?: string | null;
+  company_name: string | null;
+  contact_name: string | null;
+  first_name: string | null;
+  email: string | null;
+};
 
 export function validEmail(value: string | null): value is string {
   if (!value) return false;
@@ -77,15 +85,19 @@ export function resolvePreview(
   const recipients = [];
   const excluded: { close_lead_id: string; reason: string }[] = [];
   for (const id of input.leadIds) {
-    const lead = leads.find(row => row.close_lead_id === id);
+    const lead = leads.find(row =>
+      (row.contact_key && row.contact_key === id) ||
+      (!row.contact_key && row.close_lead_id === id) ||
+      (id.startsWith("lead_") && row.close_lead_id === id),
+    );
     const email = lead?.email?.trim() ?? null;
     const reason = !lead ? "lead_not_found" : !validEmail(email) ? "missing_or_invalid_email" : suppressions.has(email.toLowerCase()) ? "suppressed" : seen.has(email.toLowerCase()) ? "duplicate_email" : null;
-    if (reason) { excluded.push({ close_lead_id: id, reason }); continue; }
+    if (reason) { excluded.push({ close_lead_id: lead?.close_lead_id ?? id, reason }); continue; }
     seen.add(email!.toLowerCase());
     function render(text: string, subject: boolean) {
       const result = text.replace(pattern, (_, key) => {
         const value = key === "first_name" ? lead!.first_name : lead!.company_name;
-        if (!value?.trim()) throw Error(`Missing ${key} for ${id}. Edit your selection or template.`);
+        if (!value?.trim()) throw Error(`Missing ${key} for ${lead!.contact_name || email || id}. Edit your selection or template.`);
         const trimmed = value.trim();
         return !subject && isHtml ? escapeHtml(trimmed) : trimmed;
       });
@@ -94,11 +106,20 @@ export function resolvePreview(
       else checkText(result, false);
       const maxLen = subject ? 998 : isHtml ? MAX_HTML_BODY_LENGTH : MAX_PLAIN_BODY_LENGTH;
       if ((subject ? /\{\{|\}\}/.test(result) : hasInvalidPlaceholders(result, isHtml)) || result.length > maxLen) {
-        throw Error(`Invalid personalized message for ${id}.`);
+        throw Error(`Invalid personalized message for ${lead!.contact_name || email || id}.`);
       }
       return result;
     }
-    recipients.push({ close_lead_id: id, recipient_email: email!, recipient_name: lead!.contact_name, company_name: lead!.company_name, rendered_subject: render(input.subject, true), rendered_body: render(input.body, false) });
+    recipients.push({
+      close_lead_id: lead!.close_lead_id,
+      close_contact_id: lead!.close_contact_id ?? null,
+      contact_key: lead!.contact_key ?? null,
+      recipient_email: email!,
+      recipient_name: lead!.contact_name,
+      company_name: lead!.company_name,
+      rendered_subject: render(input.subject, true),
+      rendered_body: render(input.body, false),
+    });
   }
   if (!recipients.length) throw Error("No eligible recipients. Check email addresses, selection, and suppressions.");
   return { recipients, excluded };

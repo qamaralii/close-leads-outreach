@@ -161,7 +161,8 @@ tbody tr:hover { background: #fafbfe; }
 .contact-table td { padding-top: 13px; padding-bottom: 13px; }
 .contact-table tr.selected { background: #f2f6ff; }
 .contact-name { display: block; max-width: 230px; color: var(--ink-soft); font-weight: 700; overflow-wrap: anywhere; }
-.contact-email { display: block; max-width: 250px; color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
+.contact-email { display: block; max-width: 260px; color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
+.email-type-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-size: .64rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; vertical-align: middle; }
 .contact-company { max-width: 170px; overflow-wrap: anywhere; }
 .contact-date { color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .pagination { display: flex; flex-direction: column; gap: 10px; padding: 16px 24px; color: var(--muted); font-size: .78rem; }

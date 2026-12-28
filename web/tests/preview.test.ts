@@ -45,3 +45,20 @@ test("email validation rejects address lists and malformed domains", () => {
     assert.equal(validEmail(email), false);
   assert.equal(validEmail("person+test@example.com"), true);
 });
+test("multiple contact-email rows under the same Close lead resolve independently and keep legacy lead IDs working", () => {
+  const keyA = "ce_" + "a".repeat(32);
+  const keyB = "ce_" + "b".repeat(32);
+  const keyC = "ce_" + "c".repeat(32);
+  assert.equal(requestSchema.safeParse({ ...input, leadIds: [keyA, keyB, "lead_Legacy"] }).success, true);
+  assert.equal(requestSchema.safeParse({ ...input, leadIds: ["ce_short"] }).success, false);
+  const rows: Lead[] = [
+    { contact_key: keyA, close_lead_id: "lead_Acme", close_contact_id: "cont_1", company_name: "Acme", contact_name: "Ada Smith", first_name: "Ada", email: "ada@acme.com" },
+    { contact_key: keyB, close_lead_id: "lead_Acme", close_contact_id: "cont_2", company_name: "Acme", contact_name: "Bob Jones", first_name: "Bob", email: "bob@acme.com" },
+    { contact_key: keyC, close_lead_id: "lead_Acme", close_contact_id: "cont_1", company_name: "Acme", contact_name: "Ada Smith", first_name: "Ada", email: "ada.alt@acme.com" },
+  ];
+  const resolved = resolvePreview({ ...input, leadIds: [keyA, keyB, keyC] }, rows, new Set());
+  assert.equal(resolved.recipients.length, 3);
+  assert.deepEqual(resolved.recipients.map(r => r.recipient_email), ["ada@acme.com", "bob@acme.com", "ada.alt@acme.com"]);
+  assert.deepEqual(resolved.recipients.map(r => r.rendered_body), ["Hi Ada,\n\nHow are you?", "Hi Bob,\n\nHow are you?", "Hi Ada,\n\nHow are you?"]);
+  assert.deepEqual(resolved.recipients.map(r => r.close_contact_id), ["cont_1", "cont_2", "cont_1"]);
+});

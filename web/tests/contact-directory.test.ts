@@ -16,7 +16,7 @@ test("contact API sends allowlisted server ordering, search and pagination to Po
       const { error } = await contactDirectoryQuery(db, new URLSearchParams({ q: "Acme", page: "2", sort, direction }));
       assert.equal(error, null);
       assert.equal(requested?.pathname, "/rest/v1/close_contact_directory");
-      assert.equal(requested?.searchParams.get("order"), `${column}.${direction}.nullslast,close_lead_id.asc`);
+      assert.equal(requested?.searchParams.get("order"), `${column}.${direction}.nullslast,contact_key.asc`);
       assert.equal(requested?.searchParams.get("offset"), "50");
       assert.equal(requested?.searchParams.get("limit"), "25");
       assert.match(requested!.searchParams.get("or")!, /company_name.ilike.%Acme%/);
@@ -24,7 +24,7 @@ test("contact API sends allowlisted server ordering, search and pagination to Po
     }
   }
   await contactDirectoryQuery(db, new URLSearchParams({ page: "-1", direction: "invalid" }));
-  assert.equal(requested?.searchParams.get("order"), "name_sort.asc.nullslast,close_lead_id.asc");
+  assert.equal(requested?.searchParams.get("order"), "name_sort.asc.nullslast,contact_key.asc");
   assert.equal(requested?.searchParams.get("offset"), "0");
 });
 

@@ -16,6 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
+import zipfile
 
 LOG = logging.getLogger("close_sync")
 CLOSE_HOSTS = {"api.close.com", "app.close.com", "api.close.io", "app.close.io"}
@@ -129,7 +130,7 @@ class Close:
             raise SyncFailure("Could not reach Close or parse its response.", True) from None
 
     def create_export(self):
-        result = self.request("export/lead/", {"format": "csv", "type": "leads", "date_format": "iso8601", "send_done_email": False})
+        result = self.request("export/lead/", {"format": "json", "type": "leads", "date_format": "iso8601", "send_done_email": False})
         export_id = result.get("id", "")
         if not isinstance(export_id, str) or not re.fullmatch(r"expo_[A-Za-z0-9]+", export_id):
             raise SyncFailure("Close did not return a valid export ID.", True)
@@ -161,29 +162,59 @@ class Close:
                     output.write(chunk); heartbeat()
                 output.flush(); os.fsync(output.fileno())
             with raw.open("rb") as source:
-                magic = source.read(2); source.seek(0)
-                reader = gzip.GzipFile(fileobj=source) if magic == b"\x1f\x8b" else source
-                with decoded.open("wb") as output:
-                    count = 0
-                    while True:
-                        chunk = reader.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        count += len(chunk)
-                        if count > MAX_EXPORT_BYTES:
-                            raise SyncFailure("Decoded Close export exceeds the 256 MiB import limit.")
-                        output.write(chunk); heartbeat()
-                    output.flush(); os.fsync(output.fileno())
+                magic = source.read(4); source.seek(0)
+                if magic[:2] == b"\x1f\x8b":
+                    with gzip.GzipFile(fileobj=source) as reader, decoded.open("wb") as output:
+                        _copy_bounded(reader, output, heartbeat)
+                elif magic[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+                    with zipfile.ZipFile(source) as archive:
+                        members = [info for info in archive.infolist() if not info.is_dir()]
+                        if len(members) != 1:
+                            raise SyncFailure("Close returned an unexpected zip export structure.")
+                        with archive.open(members[0], "r") as reader, decoded.open("wb") as output:
+                            _copy_bounded(reader, output, heartbeat)
+                else:
+                    with decoded.open("wb") as output:
+                        _copy_bounded(source, output, heartbeat)
             heartbeat(force=True)
             decoded.replace(destination)
         except HTTPError as exc:
             raise SyncFailure(f"Export download failed (HTTP {exc.code}).", exc.code in (408,429) or exc.code >= 500) from None
-        except (gzip.BadGzipFile, EOFError):
-            raise SyncFailure("Close returned an invalid gzip export.") from None
+        except (gzip.BadGzipFile, zipfile.BadZipFile, EOFError):
+            raise SyncFailure("Close returned an invalid compressed export.") from None
         except (URLError, TimeoutError):
             raise SyncFailure("Export download interrupted. The original export will be retried.", True) from None
         finally:
             raw.unlink(missing_ok=True); decoded.unlink(missing_ok=True)
+
+
+def _copy_bounded(reader, output, heartbeat):
+    count = 0
+    while True:
+        chunk = reader.read(1024 * 1024)
+        if not chunk:
+            break
+        count += len(chunk)
+        if count > MAX_EXPORT_BYTES:
+            raise SyncFailure("Decoded Close export exceeds the 256 MiB import limit.")
+        output.write(chunk); heartbeat()
+    output.flush(); os.fsync(output.fileno())
+
+
+def _clean(value):
+    return str(value).strip() if value is not None else ""
+
+
+def _split_name(full_name, first_name="", last_name=""):
+    first = _clean(first_name)
+    last = _clean(last_name)
+    full = _clean(full_name)
+    if not first and full:
+        parts = full.split(None, 1)
+        first = parts[0]
+        if not last and len(parts) > 1:
+            last = parts[1]
+    return full, first, last
 
 
 def map_lead(row, synced_at):
@@ -199,6 +230,135 @@ def map_lead(row, synced_at):
     }
 
 
+def map_lead_json(lead, synced_at):
+    if not isinstance(lead, dict):
+        raise SyncFailure("Close JSON export contains a non-object lead entry.")
+    lead_id = _clean(lead.get("id"))
+    company_name = _clean(lead.get("name")) or _clean(lead.get("lead_name")) or _clean(lead.get("display_name"))
+    company_url = _clean(lead.get("url"))
+    lead_status = _clean(lead.get("status_label"))
+    custom = lead.get("custom") if isinstance(lead.get("custom"), dict) else {}
+    industry = _clean(lead.get("custom.Industry") if lead.get("custom.Industry") is not None else custom.get("Industry"))
+    raw_contacts = lead.get("contacts")
+    if raw_contacts is None:
+        raw_contacts = []
+    if not isinstance(raw_contacts, list):
+        raise SyncFailure(f"Close JSON export has invalid contacts list for {lead_id or 'lead'}.")
+
+    contact_rows = []
+    for index, contact in enumerate(raw_contacts):
+        if not isinstance(contact, dict):
+            raise SyncFailure(f"Close JSON export has invalid contact object for {lead_id or 'lead'}.")
+        contact_id = _clean(contact.get("id")) or f"{lead_id}_c{index}"
+        full_name, first_name, last_name = _split_name(
+            contact.get("name"), contact.get("first_name"), contact.get("last_name")
+        )
+        title = _clean(contact.get("title"))
+        is_primary = index == 0
+        raw_emails = contact.get("emails")
+        if raw_emails is None:
+            raw_emails = []
+        if not isinstance(raw_emails, list):
+            raise SyncFailure(f"Close JSON export has invalid emails list for {contact_id}.")
+        seen_emails = set()
+        emitted = 0
+        for item in raw_emails:
+            if isinstance(item, dict):
+                addr = _clean(item.get("email"))
+                email_type = _clean(item.get("type"))
+            elif isinstance(item, str):
+                addr = item.strip()
+                email_type = ""
+            else:
+                continue
+            if not addr:
+                continue
+            norm = addr.lower()
+            if norm in seen_emails:
+                continue
+            seen_emails.add(norm)
+            contact_rows.append({
+                "close_contact_id": contact_id,
+                "contact_name": full_name,
+                "first_name": first_name,
+                "last_name": last_name,
+                "contact_title": title,
+                "email": addr,
+                "email_type": email_type,
+                "is_primary_contact": is_primary,
+            })
+            emitted += 1
+        if emitted == 0:
+            contact_rows.append({
+                "close_contact_id": contact_id,
+                "contact_name": full_name,
+                "first_name": first_name,
+                "last_name": last_name,
+                "contact_title": title,
+                "email": "",
+                "email_type": "",
+                "is_primary_contact": is_primary,
+            })
+
+    primary = contact_rows[0] if contact_rows else {}
+    source_data = dict(lead)
+    source_data["id"] = lead_id
+    if lead.get("date_created") is not None:
+        source_data["date_created"] = _clean(lead.get("date_created"))
+    return {
+        "close_lead_id": lead_id,
+        "company_name": company_name,
+        "company_url": company_url,
+        "contact_name": primary.get("contact_name", ""),
+        "first_name": primary.get("first_name", ""),
+        "last_name": primary.get("last_name", ""),
+        "contact_title": primary.get("contact_title", ""),
+        "email": primary.get("email", ""),
+        "lead_status": lead_status,
+        "industry": industry,
+        "source_data": source_data,
+        "contacts": contact_rows,
+        "last_synced_at": synced_at,
+    }
+
+
+def _iter_json_leads(incoming):
+    first = ""
+    while True:
+        ch = incoming.read(1)
+        if not ch:
+            break
+        if not ch.isspace():
+            first = ch
+            break
+    incoming.seek(0)
+    if first == "[":
+        data = json.load(incoming)
+        if not isinstance(data, list):
+            raise SyncFailure("Close JSON export must be a list of leads.")
+        for item in data:
+            yield item
+    elif first == "{":
+        content = incoming.read().strip()
+        try:
+            single = json.loads(content)
+        except ValueError:
+            # Newline-delimited JSON objects (NDJSON).
+            for line in content.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                yield json.loads(line)
+        else:
+            if isinstance(single, dict) and isinstance(single.get("data"), list):
+                for item in single["data"]:
+                    yield item
+            else:
+                yield single
+    else:
+        raise SyncFailure("Close JSON export is empty or malformed.")
+
+
 def file_hash(path, heartbeat):
     digest = hashlib.sha256(); count = 0
     with path.open("rb") as source:
@@ -211,35 +371,50 @@ def file_hash(path, heartbeat):
 
 
 def prepare_records(source, destination, synced_at, heartbeat, suffix):
-    """Validate the entire CSV before any database batch is written."""
+    """Validate the entire Close export (JSON or legacy CSV) before any database batch is written."""
     temporary = destination.with_name(destination.name + "." + suffix + ".tmp")
     seen = set(); total = 0
     csv.field_size_limit(4 * 1024 * 1024)
     try:
+        with source.open("r", encoding="utf-8-sig", newline="") as incoming:
+            head = incoming.read(64).lstrip()
+            is_json = head.startswith("[") or head.startswith("{")
         with source.open("r", encoding="utf-8-sig", newline="") as incoming, temporary.open("w", encoding="utf-8") as output:
-            rows = csv.DictReader(incoming, strict=True)
-            if not rows.fieldnames or "id" not in rows.fieldnames or len(set(rows.fieldnames)) != len(rows.fieldnames):
-                raise SyncFailure("Close export is missing its id header or contains duplicate columns.")
-            for number, row in enumerate(rows, 1):
-                if None in row:
-                    raise SyncFailure(f"Malformed Close CSV at row {number}.")
-                record = map_lead(row, synced_at)
-                lead_id = record["close_lead_id"]
-                if not lead_id:
-                    raise SyncFailure(f"Close lead ID is missing at row {number}.")
-                if lead_id in seen:
-                    raise SyncFailure(f"Duplicate Close lead ID at row {number}.")
-                seen.add(lead_id); total += 1
-                output.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-                heartbeat()
+            if is_json:
+                for number, lead in enumerate(_iter_json_leads(incoming), 1):
+                    record = map_lead_json(lead, synced_at)
+                    lead_id = record["close_lead_id"]
+                    if not lead_id:
+                        raise SyncFailure(f"Close lead ID is missing at record {number}.")
+                    if lead_id in seen:
+                        raise SyncFailure(f"Duplicate Close lead ID at record {number}.")
+                    seen.add(lead_id); total += 1
+                    output.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
+                    heartbeat()
+            else:
+                rows = csv.DictReader(incoming, strict=True)
+                if not rows.fieldnames or "id" not in rows.fieldnames or len(set(rows.fieldnames)) != len(rows.fieldnames):
+                    raise SyncFailure("Close export is missing its id header or contains duplicate columns.")
+                for number, row in enumerate(rows, 1):
+                    if None in row:
+                        raise SyncFailure(f"Malformed Close CSV at row {number}.")
+                    record = map_lead(row, synced_at)
+                    lead_id = record["close_lead_id"]
+                    if not lead_id:
+                        raise SyncFailure(f"Close lead ID is missing at row {number}.")
+                    if lead_id in seen:
+                        raise SyncFailure(f"Duplicate Close lead ID at row {number}.")
+                    seen.add(lead_id); total += 1
+                    output.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
+                    heartbeat()
             if not total:
                 raise SyncFailure("Close lead dump is empty. Nothing was written.")
             output.flush(); os.fsync(output.fileno())
         heartbeat(force=True)
         temporary.replace(destination)
         return total
-    except (UnicodeError, csv.Error):
-        raise SyncFailure("Close export contains invalid UTF-8 or malformed CSV.") from None
+    except (UnicodeError, csv.Error, ValueError):
+        raise SyncFailure("Close export contains invalid UTF-8, JSON, or malformed CSV.") from None
     finally:
         temporary.unlink(missing_ok=True)
 

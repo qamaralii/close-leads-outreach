@@ -51,6 +51,7 @@ Apply migrations in order. Do not rerun migrations already applied:
 9. `supabase/migrations/202611110009_attachment_storage.sql`
 10. `supabase/migrations/202611160010_close_lead_sync.sql`
 11. `supabase/migrations/202611170011_html_inline_media.sql`
+12. `supabase/migrations/202611180012_multi_contact_emails.sql`
 
 The third migration adds app request/exclusion snapshots and a service-only RPC
 that serializes duplicate preview requests. Unchanged retries return the same
@@ -218,13 +219,14 @@ joins somebody else's job, so a lost response retried after completion does not
 accidentally create another export. Browser reads expose progress fields, not lease
 tokens, source manifests, API keys or download URLs.
 
-The sync worker preserves the supplied **Close Lead Dump → Supabase Lead Sync**
-behavior: request a full CSV lead export, poll its `expo_...` ID, decode gzip/UTF-8 BOM,
-and map the primary contact fields into the existing `close_leads` table. Company
-names prefer `lead_name` over `display_name`; `custom.Industry` supplies industry;
-the entire source row is retained as strings in `source_data`, including original
-`date_created`. Leads absent from an export are **retained**, not deleted. Unrelated
-lead-table columns and saved campaign/recipient snapshots are not overwritten.
+The sync worker requests a full Close **JSON** lead export (`format: "json", type: "leads"`),
+polls its `expo_...` ID, decodes gzip/zip/UTF-8 BOM payloads, maps primary lead metadata
+into `close_leads`, and expands **every associated contact and email address** into
+`close_contact_emails` (one selectable row per email in `close_contact_directory`).
+Company names prefer `name`/`lead_name` over `display_name`; `custom.Industry` supplies
+industry; `date_created` is preserved in `source_data`. Leads absent from an export are
+**retained**, not deleted. Unrelated lead-table columns and saved campaign/recipient
+snapshots are not overwritten. Legacy CSV exports in flight remain supported as fallback.
 
 The entire CSV is checked for headers, nonempty IDs, duplicates and syntax before
 any imports. Raw and decoded exports are capped at 256 MiB, and individual CSV

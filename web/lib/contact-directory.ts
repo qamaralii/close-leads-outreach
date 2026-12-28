@@ -12,9 +12,9 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
     ? contactSortColumns[sort as ContactSort] : contactSortColumns.name;
   const ascending = params.get("direction") !== "desc";
   const search = (params.get("q") ?? "").trim().slice(0, 100).replace(/[%_,().\\]/g, " ");
-  let query = db.from("close_contact_directory").select("close_lead_id,company_name,contact_name,email,close_created_at", { count: "exact" });
+  let query = db.from("close_contact_directory").select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,contact_title,email,email_type,is_primary_contact,close_created_at", { count: "exact" });
   if (search) query = query.or(`company_name.ilike.%${search}%,contact_name.ilike.%${search}%,email.ilike.%${search}%`);
-  return query.order(column, { ascending, nullsFirst: false }).order("close_lead_id", { ascending: true }).range(page * 25, page * 25 + 24);
+  return query.order(column, { ascending, nullsFirst: false }).order("contact_key", { ascending: true }).range(page * 25, page * 25 + 24);
 }
 
 export function pageRange(currentPage: number, totalPages: number): (number | "ellipsis")[] {

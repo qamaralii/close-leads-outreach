@@ -43,8 +43,19 @@ async function resolveRequest(request: z.infer<typeof requestSchema>, db: Awaite
   try { await validateAttachments(user.id, request.attachmentIds, request.inlineAttachmentIds); }
   catch (error) { return { error: error instanceof Error ? error.message : "Attachments unavailable." }; }
   const leads: Lead[] = [];
-  for (let start = 0; start < request.leadIds.length; start += 50) {
-    const batch = request.leadIds.slice(start, start + 50);
+  const contactKeys = request.leadIds.filter(id => id.startsWith("ce_"));
+  const legacyLeadIds = request.leadIds.filter(id => id.startsWith("lead_"));
+  for (let start = 0; start < contactKeys.length; start += 50) {
+    const batch = contactKeys.slice(start, start + 50);
+    for (let offset = 0; ; ) {
+      const { data, error } = await db.from("close_contact_directory").select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,first_name,email").in("contact_key", batch).order("contact_key").range(offset, offset + 49);
+      if (error) return { error: "Contact lookup failed." };
+      if (!data.length) break;
+      leads.push(...data); offset += data.length;
+    }
+  }
+  for (let start = 0; start < legacyLeadIds.length; start += 50) {
+    const batch = legacyLeadIds.slice(start, start + 50);
     for (let offset = 0; ; ) {
       const { data, error } = await db.from("close_leads").select("close_lead_id,company_name,contact_name,first_name,email").in("close_lead_id", batch).order("close_lead_id").range(offset, offset + 49);
       if (error) return { error: "Contact lookup failed." };
@@ -89,10 +100,10 @@ export async function editCampaign(input: unknown, previewInput: unknown): Promi
   if ("error" in resolved) return resolved;
   if (campaign.is_html && request.data.isHtml) {
     const { data: customRows } = await db.from("campaign_recipients").select("close_lead_id,recipient_email,rendered_body").eq("campaign_id", parsed.data.campaignId).eq("customized", true);
-    const retained = new Set(resolved.recipients.map(r => `${r.close_lead_id}:${r.recipient_email}`));
+    const retained = new Set(resolved.recipients.map(r => `${r.close_lead_id}:${r.recipient_email.trim().toLowerCase()}`));
     const allowedInline = new Set(request.data.inlineAttachmentIds.map(id => id.toLowerCase()));
     for (const row of customRows ?? []) {
-      if (!retained.has(`${row.close_lead_id}:${row.recipient_email}`)) continue;
+      if (!retained.has(`${row.close_lead_id}:${row.recipient_email.trim().toLowerCase()}`)) continue;
       if (extractReferencedInlineIds(row.rendered_body).some(id => !allowedInline.has(id))) {
         return { error: "A customized recipient message still references an inline visual you removed. Keep that visual or reset the customized message first." };
       }

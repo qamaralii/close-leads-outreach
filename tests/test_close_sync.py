@@ -12,6 +12,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request
 from uuid import uuid4
+import zipfile
 
 spec = importlib.util.spec_from_file_location("close_sync", Path(__file__).resolve().parents[1] / "sync/worker.py")
 sync = importlib.util.module_from_spec(spec)
@@ -210,7 +211,87 @@ class CloseSyncTests(unittest.TestCase):
         request = opened.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.close.com/api/v1/export/lead/")
         self.assertEqual(request.get_header("Authorization"), "Basic " + base64.b64encode(b"secret:").decode())
-        self.assertEqual(json.loads(request.data), {"format": "csv", "type": "leads", "date_format": "iso8601", "send_done_email": False})
+        self.assertEqual(json.loads(request.data), {"format": "json", "type": "leads", "date_format": "iso8601", "send_done_email": False})
+
+    def test_json_export_expands_all_contacts_and_emails_and_supports_zip_and_ndjson(self):
+        leads = [
+            {
+                "id": "lead_Multi",
+                "name": "Acme Corp",
+                "url": "https://acme.example",
+                "status_label": "Qualified",
+                "date_created": "2026-11-05T12:00:00+00:00",
+                "custom": {"Industry": "SaaS"},
+                "contacts": [
+                    {
+                        "id": "cont_1",
+                        "name": "Ada Lovelace",
+                        "title": "CTO",
+                        "emails": [
+                            {"email": "ada@acme.example", "type": "office"},
+                            {"email": "ADA@acme.example", "type": "office"},
+                            {"email": "ada.personal@example.org", "type": "other"},
+                        ],
+                    },
+                    {
+                        "id": "cont_2",
+                        "name": "Bob Smith",
+                        "title": "VP Sales",
+                        "emails": [{"email": "bob@acme.example", "type": "direct"}],
+                    },
+                    {
+                        "id": "cont_3",
+                        "name": "No Email Person",
+                        "title": "Advisor",
+                        "emails": [],
+                    },
+                ],
+            },
+            {
+                "id": "lead_Empty",
+                "display_name": "Quiet Co",
+                "date_created": "2026-11-06T08:00:00Z",
+                "contacts": [],
+            },
+        ]
+        # Test JSON array format
+        db, close = FakeDB(), FakeClose(json.dumps(leads).encode("utf-8"))
+        self.assertTrue(sync.Worker(db, close, self.cache).run_once())
+        self.assertEqual(db.job["status"], "completed")
+        self.assertEqual(db.job["rows_processed"], 2)
+        multi = db.rows["lead_Multi"]
+        self.assertEqual(multi["company_name"], "Acme Corp")
+        self.assertEqual(multi["industry"], "SaaS")
+        self.assertEqual(multi["contact_name"], "Ada Lovelace")
+        self.assertEqual(multi["first_name"], "Ada")
+        self.assertEqual(multi["email"], "ada@acme.example")
+        self.assertEqual(
+            [(c["close_contact_id"], c["email"], c["email_type"], c["is_primary_contact"]) for c in multi["contacts"]],
+            [
+                ("cont_1", "ada@acme.example", "office", True),
+                ("cont_1", "ada.personal@example.org", "other", True),
+                ("cont_2", "bob@acme.example", "direct", False),
+                ("cont_3", "", "", False),
+            ],
+        )
+        self.assertEqual(db.rows["lead_Empty"]["contacts"], [])
+
+        # Test NDJSON format
+        ndjson = "\n".join(json.dumps(item) for item in leads).encode("utf-8")
+        db2, close2 = FakeDB(), FakeClose(ndjson)
+        self.assertTrue(sync.Worker(db2, close2, self.cache).run_once())
+        self.assertEqual(db2.job["status"], "completed")
+        self.assertEqual(len(db2.rows["lead_Multi"]["contacts"]), 4)
+
+        # Test zip archive decompression in Close.download
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("leads.json", json.dumps(leads).encode("utf-8"))
+        close_client = sync.Close("secret")
+        with patch.object(close_client.download_opener, "open", return_value=Response(buf.getvalue())):
+            dest = self.cache / "export.json"
+            close_client.download("https://api.close.com/download.zip", dest, lambda **_: None, "zip")
+            self.assertEqual(json.loads(dest.read_text("utf-8"))[0]["id"], "lead_Multi")
 
     def test_download_scopes_close_auth_and_decodes_gzip(self):
         close = sync.Close("secret")

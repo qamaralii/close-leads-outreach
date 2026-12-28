@@ -275,6 +275,7 @@ tbody tr:hover { background: #fafbfe; }
 .html-preview-stage { display: flex; justify-content: center; padding: 12px; background: #eef0f4; }
 .html-preview-frame { width: 100%; height: 420px; border: 1px solid var(--line); border-radius: 8px; background: white; }
 .html-preview-frame.html-preview-compact { height: 340px; }
+.html-preview-loading { display: grid; place-items: center; color: var(--muted); font-size: .84rem; }
 .html-preview-mobile .html-preview-frame { max-width: 375px; }
 .message-html-view { margin: 14px 0 18px; }
 .html-source-view { max-height: 360px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: auto; background: var(--surface-soft); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important; font-size: .78rem !important; line-height: 1.55 !important; }

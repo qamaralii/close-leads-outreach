@@ -4,7 +4,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { Attachment } from "@/lib/delivery";
 import { extractReferencedInlineIds, inferMediaType, simulateOutlookHtml } from "@/lib/html-email";
 
-const dataUrlCache = new Map<string, Promise<string>>();
+const resolvedDataUrlCache = new Map<string, string>();
+const pendingDataUrlCache = new Map<string, Promise<string>>();
+
+function cacheKey(file: Attachment) {
+  return `${file.id.toLowerCase()}:${file.content_type}`;
+}
 
 function bytesToBase64(bytes: Uint8Array) {
   let binary = "";
@@ -16,23 +21,36 @@ function bytesToBase64(bytes: Uint8Array) {
 }
 
 function fetchInlineDataUrl(file: Attachment) {
-  const key = `${file.id}:${file.content_type}`;
-  let pending = dataUrlCache.get(key);
+  const key = cacheKey(file);
+  const cached = resolvedDataUrlCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  let pending = pendingDataUrlCache.get(key);
   if (!pending) {
     pending = fetch(`/api/attachments/${file.id}`)
       .then(async response => {
         if (!response.ok) throw Error("Could not load inline visual.");
         const buffer = await response.arrayBuffer();
         const mime = inferMediaType(file.name, file.content_type);
-        return `data:${mime};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+        const dataUrl = `data:${mime};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+        resolvedDataUrlCache.set(key, dataUrl);
+        return dataUrl;
       })
       .catch(error => {
-        dataUrlCache.delete(key);
+        pendingDataUrlCache.delete(key);
         throw error;
       });
-    dataUrlCache.set(key, pending);
+    pendingDataUrlCache.set(key, pending);
   }
   return pending;
+}
+
+function quickHash(value: string) {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 function wrapHtmlDocument(html: string) {
@@ -53,16 +71,26 @@ export function HtmlPreview({
 }) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [clientMode, setClientMode] = useState<"modern" | "outlook">("modern");
-  const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
+  const [mediaVersion, setMediaVersion] = useState(0);
   const [mediaError, setMediaError] = useState("");
   const referencedIds = useMemo(() => extractReferencedInlineIds(html), [html]);
+  const inlineSignature = inlineFiles.map(file => `${file.id.toLowerCase()}:${file.content_type}:${file.name}`).join("|");
   const filesById = useMemo(
     () => new Map(inlineFiles.map(file => [file.id.toLowerCase(), file])),
-    [inlineFiles],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [inlineSignature],
   );
-  const missingKey = referencedIds
-    .filter(id => !resolvedUrls[id] && filesById.has(id))
-    .join(",");
+  const missingKey = useMemo(
+    () =>
+      referencedIds
+        .filter(id => {
+          const file = filesById.get(id);
+          return Boolean(file && !resolvedDataUrlCache.has(cacheKey(file)));
+        })
+        .join(","),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [referencedIds, filesById, mediaVersion],
+  );
 
   useEffect(() => {
     if (!missingKey) return;
@@ -72,14 +100,11 @@ export function HtmlPreview({
     Promise.all(
       ids.map(async id => {
         const file = filesById.get(id)!;
-        const url = await fetchInlineDataUrl(file);
-        return [id, url] as const;
+        await fetchInlineDataUrl(file);
       }),
     )
-      .then(entries => {
-        if (!cancelled) {
-          setResolvedUrls(current => ({ ...current, ...Object.fromEntries(entries) }));
-        }
+      .then(() => {
+        if (!cancelled) setMediaVersion(v => v + 1);
       })
       .catch(() => {
         if (!cancelled) setMediaError("Could not load one or more inline visuals for preview.");
@@ -89,21 +114,31 @@ export function HtmlPreview({
     };
   }, [missingKey, filesById]);
 
+  const waitingForMedia = Boolean(missingKey) && !mediaError;
+
   const srcDoc = useMemo(() => {
+    if (waitingForMedia) return "";
     const base = clientMode === "outlook" ? simulateOutlookHtml(html) : html;
     const replaced = base.replace(
       /cid:media-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi,
       (match, id: string) => {
         const lower = id.toLowerCase();
         const file = filesById.get(lower);
-        if (clientMode === "outlook" && file && inferMediaType(file.name, file.content_type) === "image/svg+xml") {
+        if (!file) return match;
+        if (clientMode === "outlook" && inferMediaType(file.name, file.content_type) === "image/svg+xml") {
           return "";
         }
-        return resolvedUrls[lower] ?? match;
+        return resolvedDataUrlCache.get(cacheKey(file)) ?? match;
       },
     );
     return wrapHtmlDocument(replaced);
-  }, [html, resolvedUrls, clientMode, filesById]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, waitingForMedia, clientMode, filesById, mediaVersion]);
+
+  const iframeKey = useMemo(
+    () => (srcDoc ? `${clientMode}:${srcDoc.length}:${quickHash(srcDoc)}` : ""),
+    [clientMode, srcDoc],
+  );
 
   return (
     <div className="html-preview-shell">
@@ -112,7 +147,7 @@ export function HtmlPreview({
           {clientMode === "outlook"
             ? "Outlook-safe simulation (gradients, SVG & CSS animations stripped)"
             : "Sandboxed preview (scripts disabled)"}
-          {missingKey ? " · Loading visuals…" : ""}
+          {waitingForMedia ? " · Loading visuals…" : ""}
         </span>
         <div className="row">
           <div className="segmented" role="group" aria-label="Email client simulation">
@@ -155,13 +190,20 @@ export function HtmlPreview({
         </p>
       )}
       <div className={`html-preview-stage${viewport === "mobile" ? " html-preview-mobile" : ""}`}>
-        <iframe
-          className={`html-preview-frame${compact ? " html-preview-compact" : ""}`}
-          sandbox=""
-          referrerPolicy="no-referrer"
-          title={title}
-          srcDoc={srcDoc}
-        />
+        {waitingForMedia ? (
+          <div className={`html-preview-frame html-preview-loading${compact ? " html-preview-compact" : ""}`} role="status">
+            Loading embedded visuals…
+          </div>
+        ) : (
+          <iframe
+            key={iframeKey}
+            className={`html-preview-frame${compact ? " html-preview-compact" : ""}`}
+            sandbox=""
+            referrerPolicy="no-referrer"
+            title={title}
+            srcDoc={srcDoc}
+          />
+        )}
       </div>
     </div>
   );

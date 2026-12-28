@@ -8,6 +8,7 @@ export type Crumb = { label: string; href?: string };
 
 export function AppShell({
   userEmail,
+  isAdmin = false,
   crumbs,
   hideNewButton = false,
   draftCount,
@@ -15,6 +16,7 @@ export function AppShell({
   children,
 }: {
   userEmail: string;
+  isAdmin?: boolean;
   crumbs?: Crumb[];
   hideNewButton?: boolean;
   draftCount?: number;
@@ -30,6 +32,7 @@ export function AppShell({
       icon: "mail",
       statusDot: outlookConnected === undefined ? undefined : outlookConnected ? "ok" : "off",
     },
+    ...(isAdmin ? [{ href: "/settings/team", label: "Team", icon: "users" as const }] : []),
   ];
 
   return (
@@ -74,7 +77,7 @@ export function AppShell({
                   <span>New campaign</span>
                 </Link>
               )}
-              <UserMenu email={userEmail} />
+              <UserMenu email={userEmail} isAdmin={isAdmin} />
             </div>
           </header>
           <main id="main-content">{children}</main>

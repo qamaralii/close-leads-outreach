@@ -17,8 +17,8 @@ test("contact API sends allowlisted server ordering, search and pagination to Po
       assert.equal(error, null);
       assert.equal(requested?.pathname, "/rest/v1/close_contact_directory");
       assert.equal(requested?.searchParams.get("order"), `${column}.${direction}.nullslast,contact_key.asc`);
-      assert.equal(requested?.searchParams.get("offset"), "50");
-      assert.equal(requested?.searchParams.get("limit"), "25");
+      assert.equal(requested?.searchParams.get("offset"), "12");
+      assert.equal(requested?.searchParams.get("limit"), "6");
       assert.match(requested!.searchParams.get("or")!, /company_name.ilike.%Acme%/);
       assert.ok(!requested?.searchParams.get("select")?.includes("source_data"));
     }

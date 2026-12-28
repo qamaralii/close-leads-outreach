@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { logout } from "./auth/actions";
 import { Icon } from "./icons";
 
-export function UserMenu({ email }: { email: string }) {
+export function UserMenu({ email, isAdmin = false }: { email: string; isAdmin?: boolean }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const path = usePathname();
   const initials = email
@@ -54,7 +54,7 @@ export function UserMenu({ email }: { email: string }) {
       </summary>
       <div className="menu">
         <p className="who">
-          <strong>Outreach member</strong>
+          <strong>{isAdmin ? "Workspace admin" : "Outreach member"}</strong>
           <br />
           <span className="muted">{email}</span>
         </p>
@@ -63,6 +63,12 @@ export function UserMenu({ email }: { email: string }) {
           <Icon name="mail" size={16} />
           Outlook connection
         </Link>
+        {isAdmin && (
+          <Link className="menu-item" href="/settings/team">
+            <Icon name="users" size={16} />
+            Team &amp; invites
+          </Link>
+        )}
         <form action={logout}>
           <button type="submit" className="menu-item">
             <Icon name="logout" size={16} />

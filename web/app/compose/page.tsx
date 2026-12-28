@@ -5,7 +5,7 @@ import { Composer } from "./ui";
 import { AppShell } from "../shell";
 
 export default async function Page() {
-  const { db, user } = await requireMember();
+  const { db, user, isAdmin } = await requireMember();
   const [directory, latestSync, successSync, activeSync] = await Promise.all([
     loadContactDirectory(db, new URLSearchParams(), true),
     db.from("close_lead_sync_jobs").select(syncJobFields).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
@@ -22,6 +22,7 @@ export default async function Page() {
   return (
     <AppShell
       userEmail={user.email ?? ""}
+      isAdmin={isAdmin}
       crumbs={[{ label: "Campaigns", href: "/" }, { label: "New campaign" }]}
       hideNewButton
     >

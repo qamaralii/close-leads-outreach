@@ -9,7 +9,7 @@ import { Composer } from "../../../compose/ui";
 import { AppShell } from "../../../shell";
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const { db, user } = await requireMember();
+  const { db, user, isAdmin } = await requireMember();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
   const [campaignRes, savedContactsRes, directory, latestSync, successSync, activeSync] = await Promise.all([
@@ -28,6 +28,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
     return (
       <AppShell
         userEmail={user.email ?? ""}
+        isAdmin={isAdmin}
         crumbs={[{ label: "Campaigns", href: "/" }, { label: "Review", href: `/campaigns/${id}` }, { label: "Edit draft" }]}
       >
         <section className="card">
@@ -51,6 +52,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   return (
     <AppShell
       userEmail={user.email ?? ""}
+      isAdmin={isAdmin}
       crumbs={[{ label: "Campaigns", href: "/" }, { label: `Draft v${campaign.revision}`, href: `/campaigns/${id}` }, { label: "Edit" }]}
       hideNewButton
     >

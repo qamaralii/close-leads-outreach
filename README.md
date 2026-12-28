@@ -52,6 +52,7 @@ Apply migrations in order. Do not rerun migrations already applied:
 10. `supabase/migrations/202611160010_close_lead_sync.sql`
 11. `supabase/migrations/202611170011_html_inline_media.sql`
 12. `supabase/migrations/202611180012_multi_contact_emails.sql`
+13. `supabase/migrations/202611190013_team_admin_roles.sql`
 
 The third migration adds app request/exclusion snapshots and a service-only RPC
 that serializes duplicate preview requests. Unchanged retries return the same

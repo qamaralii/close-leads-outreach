@@ -18,7 +18,7 @@ const notices: Record<string, string> = {
 };
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ notice?: string }> }) {
-  const { user, db } = await requireMember();
+  const { user, db, isAdmin } = await requireMember();
   const admin = adminClient();
   const [connection, attempt, cleanup, { notice }] = await Promise.all([
     db.from("outlook_connections").select("mailbox_email,status,verified_at").eq("user_id", user.id).maybeSingle(),
@@ -35,6 +35,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ n
   return (
     <AppShell
       userEmail={user.email ?? ""}
+      isAdmin={isAdmin}
       crumbs={[{ label: "Campaigns", href: "/" }, { label: "Outlook connection" }]}
       outlookConnected={isActive}
     >

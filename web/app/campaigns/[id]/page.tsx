@@ -11,6 +11,8 @@ import { loadAttachments } from "@/lib/attachments";
 import { formatFileSize, type Attachment, type Delivery } from "@/lib/delivery";
 import { mediaFormatBadge } from "@/lib/html-email";
 
+const RECIPIENT_PAGE_SIZE = 8;
+
 export default async function Page({
   params,
   searchParams,
@@ -18,7 +20,7 @@ export default async function Page({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ page?: string }>;
 }) {
-  const { db, user } = await requireMember();
+  const { db, user, isAdmin } = await requireMember();
   const [{ id }, query] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
   const raw = Number(query.page ?? 0),
@@ -43,7 +45,7 @@ export default async function Page({
       .select("id,recipient_email,rendered_subject,rendered_body,status,error,customized,cc_override,attachment_ids_override")
       .eq("campaign_id", id)
       .order("id")
-      .range(page * 25, page * 25 + 24),
+      .range(page * RECIPIENT_PAGE_SIZE, page * RECIPIENT_PAGE_SIZE + RECIPIENT_PAGE_SIZE - 1),
   ]);
 
   const { data: campaign, error } = campaignRes;
@@ -56,7 +58,7 @@ export default async function Page({
     connection.composio_connected_account_id === campaign.sender_account_snapshot &&
     connection.mailbox_email.trim().toLowerCase() === campaign.sender_mailbox_snapshot.trim().toLowerCase();
 
-  const totalPages = Math.max(1, Math.ceil(campaign.expected_recipient_count / 25));
+  const totalPages = Math.max(1, Math.ceil(campaign.expected_recipient_count / RECIPIENT_PAGE_SIZE));
   if (page >= totalPages) redirect(`/campaigns/${id}?page=${totalPages - 1}`);
 
   const { data: recipients, error: recipientsError } = recipientsRes;
@@ -105,6 +107,7 @@ export default async function Page({
   return (
     <AppShell
       userEmail={user.email ?? ""}
+      isAdmin={isAdmin}
       crumbs={[{ label: "Campaigns", href: "/" }, { label: title }]}
       outlookConnected={connection?.status === "active"}
     >

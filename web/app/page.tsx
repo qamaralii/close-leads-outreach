@@ -8,10 +8,10 @@ import { formatSchedule } from "@/lib/scheduling";
 
 export const dynamic = "force-dynamic";
 
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 6;
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
-  const [{ user, db }, query] = await Promise.all([requireMember(), searchParams]);
+  const [{ user, db, isAdmin }, query] = await Promise.all([requireMember(), searchParams]);
   const raw = Number(query.page ?? 1);
   const pageNum = Number.isSafeInteger(raw) && raw >= 1 ? Math.min(raw, 10000) : 1;
   const pageIndex = pageNum - 1;
@@ -50,6 +50,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
   return (
     <AppShell
       userEmail={user.email ?? ""}
+      isAdmin={isAdmin}
       crumbs={[{ label: "Campaigns" }]}
       draftCount={drafts}
       outlookConnected={outlookActive}

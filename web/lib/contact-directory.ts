@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+export const CONTACT_PAGE_SIZE = 6;
 export const contactSortColumns = { name: "name_sort", company: "company_sort", created: "close_created_at" } as const;
 export type ContactSort = keyof typeof contactSortColumns;
 export type SortDirection = "asc" | "desc";
@@ -30,7 +31,10 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
   let query = db.from("close_contact_directory").select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,contact_title,email,email_type,is_primary_contact,close_created_at", { count: "exact" });
   if (hasEmail) query = query.not("email", "is", null).neq("email", "");
   if (search) query = query.or(`company_name.ilike.%${search}%,contact_name.ilike.%${search}%,email.ilike.%${search}%`);
-  return query.order(column, { ascending, nullsFirst: false }).order("contact_key", { ascending: true }).range(page * 25, page * 25 + 24);
+  return query
+    .order(column, { ascending, nullsFirst: false })
+    .order("contact_key", { ascending: true })
+    .range(page * CONTACT_PAGE_SIZE, page * CONTACT_PAGE_SIZE + CONTACT_PAGE_SIZE - 1);
 }
 
 export async function loadContactDirectory(

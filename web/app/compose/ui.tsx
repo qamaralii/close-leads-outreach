@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { prepare, editCampaign } from "../actions";
-import { pageRange, type ContactRow, type ContactSort, type InitialDirectory, type SortDirection } from "@/lib/contact-directory";
+import { CONTACT_PAGE_SIZE, pageRange, type ContactRow, type ContactSort, type InitialDirectory, type SortDirection } from "@/lib/contact-directory";
 import type { SyncJob } from "@/lib/lead-sync";
 import { DeliveryFields } from "../delivery-fields";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type Attachment, type Delivery } from "@/lib/delivery";
@@ -133,7 +133,7 @@ export function Composer({
           setContacts(data.contacts);
           setCount(data.count);
           if (data.summary) setSummary(data.summary);
-          const maxPage = Math.max(0, Math.ceil(data.count / 25) - 1);
+          const maxPage = Math.max(0, Math.ceil(data.count / CONTACT_PAGE_SIZE) - 1);
           if (page > maxPage) setPage(maxPage);
           setSelectedDetails(current => {
             const next = { ...current };
@@ -163,7 +163,7 @@ export function Composer({
     setPageJump(String(page + 1));
   }, [page]);
 
-  const totalPages = Math.max(1, Math.ceil(count / 25));
+  const totalPages = Math.max(1, Math.ceil(count / CONTACT_PAGE_SIZE));
   const pages = useMemo(() => pageRange(page, totalPages), [page, totalPages]);
 
   function goToPage(target: number) {

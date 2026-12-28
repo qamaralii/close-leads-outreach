@@ -359,6 +359,135 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(request.get_header("Apikey"))
         self.assertIsNone(request.get_header("X-api-key"))
 
+    def test_html_send_without_attachments_uses_html_content_type(self):
+        self.api.job["is_html"] = True
+        self.api.job["body"] = "<p>Hello <strong>world</strong></p>"
+        payload = worker.message_payload(self.api.job)
+        self.assertEqual(payload["body"]["contentType"], "HTML")
+        worker.execute(self.api, self.journal, self.row)
+        self.assertEqual(len(self.api.sent), 1)
+        self.assertEqual(self.api.calls[-1][1]["p_status"], "submitted")
+
+    def test_html_draft_with_inline_small_and_large_attachments_and_exchange_normalization(self):
+        small_gif = b"GIF89a\x01\x00\x01\x00"
+        large_gif = b"G" * 3_500_000
+        pdf = b"%PDF-1.7\nhello"
+
+        class HtmlDraftAPI(FakeAPI):
+            def __init__(self):
+                super().__init__()
+                self.job["is_html"] = True
+                self.job["body"] = (
+                    "<style>@media(max-width:600px){.x{width:100%}}</style>"
+                    "<p>Hi Ada,</p>"
+                    '<img src="cid:media-gif1">'
+                    '<img src="cid:media-gif2">'
+                )
+                self.job["attachments"] = [
+                    {"id": "pdf1", "name": "deck.pdf", "size_bytes": len(pdf), "content_type": "application/pdf",
+                     "sha256": hashlib.sha256(pdf).hexdigest(), "path": "files/u/pdf1"},
+                ]
+                self.job["inline_attachments"] = [
+                    {"id": "gif1", "name": "anim.gif", "size_bytes": len(small_gif), "content_type": "image/gif",
+                     "sha256": hashlib.sha256(small_gif).hexdigest(), "path": "files/u/gif1",
+                     "is_inline": True, "content_id": "media-gif1"},
+                    {"id": "gif2", "name": "hero.gif", "size_bytes": len(large_gif), "content_type": "image/gif",
+                     "sha256": hashlib.sha256(large_gif).hexdigest(), "path": "files/u/gif2",
+                     "is_inline": True, "content_id": "media-gif2"},
+                ]
+                self.files = {"pdf1": pdf, "gif1": small_gif, "gif2": large_gif}
+                self.draft = None
+                self.attached = []
+                self.posted_attachments = []
+                self.session_items = []
+                self.server_offset = 0
+                self.tamper_html = False
+                self.drop_cid = False
+                self.tamper_inline_flag = False
+
+            def attachment(self, file):
+                return self.files[file["id"]]
+
+            def graph(self, job, method, path, body=None):
+                if path.startswith("mailFolders/drafts/messages"):
+                    return {"value": [{"id": "draft"}] if self.draft else []}
+                if method == "POST" and path == "messages":
+                    self.draft = body.copy()
+                    return {"id": "draft"}
+                if path.endswith("/attachments/createUploadSession"):
+                    self.session_items.append(body["AttachmentItem"])
+                    return {"uploadUrl": "https://outlook.office.com/session?authtoken=test"}
+                if path.endswith("/attachments") and method == "POST":
+                    self.posted_attachments.append(body)
+                    self.attached.append({
+                        "id": "prov-" + body["name"],
+                        "name": body["name"],
+                        "size": len(base64.b64decode(body["contentBytes"])),
+                        "contentBytes": body["contentBytes"],
+                        "isInline": body.get("isInline", False),
+                        "contentId": f"<{body['contentId']}>" if body.get("contentId") else None,
+                    })
+                    return {"id": "prov-" + body["name"]}
+                if "/attachments?" in path:
+                    return {"value": [{"id": a["id"], "name": a["name"], "size": a["size"]} for a in self.attached]}
+                if "/attachments/prov-" in path:
+                    pid = path.rsplit("/", 1)[-1]
+                    item = dict(next(a for a in self.attached if a["id"] == pid))
+                    if self.tamper_inline_flag and item["name"] == "anim.gif":
+                        item["isInline"] = False
+                    return item
+                if path.startswith("messages/draft?"):
+                    text = "Hi Tampered," if self.tamper_html else "Hi Ada,"
+                    cids = "" if self.drop_cid else '<img src="cid:media-gif1"><img src="cid:media-gif2">'
+                    # Simulate Exchange wrapping and reformatting saved HTML.
+                    normalized = (
+                        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head>'
+                        f"<body>\r\n<p>{text}</p>\r\n{cids}\r\n</body></html>"
+                    )
+                    return {**self.draft, "isDraft": True, "body": {"contentType": "html", "content": normalized}}
+                raise AssertionError((method, path))
+
+            def upload_range(self, url, content, offset):
+                self.server_offset = min(len(content), offset + 3_276_800)
+                if self.server_offset == len(content):
+                    item = self.session_items[-1]
+                    self.attached.append({
+                        "id": "prov-" + item["name"],
+                        "name": item["name"],
+                        "size": len(content),
+                        "contentBytes": base64.b64encode(content).decode("ascii"),
+                        "isInline": item.get("isInline", False),
+                        "contentId": item.get("contentId"),
+                    })
+                    return 201, {}
+                return 200, {"nextExpectedRanges": [f"{self.server_offset}-"]}
+
+            def proxy(self, job, method, endpoint, body=None, parameters=None):
+                assert endpoint.endswith("/messages/draft/send")
+                assert self.gated
+                self.sent.append(job.copy())
+                return {"status": 202}
+
+        api = HtmlDraftAPI()
+        worker.execute(api, self.journal, self.row)
+        self.assertEqual(len(api.sent), 1)
+        self.assertEqual(api.calls[-1][1]["p_status"], "submitted")
+        self.assertEqual(api.draft["body"]["contentType"], "HTML")
+        gif_post = next(p for p in api.posted_attachments if p["name"] == "anim.gif")
+        self.assertIs(gif_post["isInline"], True)
+        self.assertEqual(gif_post["contentId"], "media-gif1")
+        self.assertIs(api.session_items[0]["isInline"], True)
+        self.assertEqual(api.session_items[0]["contentId"], "media-gif2")
+
+        for setting in ("tamper_html", "drop_cid", "tamper_inline_flag"):
+            with self.subTest(setting=setting):
+                bad = HtmlDraftAPI()
+                setattr(bad, setting, True)
+                worker.execute(bad, self.journal, self.row)
+                self.assertFalse(bad.gated)
+                self.assertEqual(bad.sent, [])
+                self.assertEqual(bad.calls[-1][1]["p_status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

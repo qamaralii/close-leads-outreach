@@ -8,11 +8,12 @@ import { revalidatePath } from "next/cache";
 import { resolveSchedule } from "@/lib/scheduling";
 import { ccSchema, attachmentIdsSchema } from "@/lib/delivery";
 import { validateAttachments } from "@/lib/attachments";
+import { extractReferencedInlineIds, MAX_HTML_BODY_LENGTH } from "@/lib/html-email";
 
 export async function prepare(input: unknown): Promise<{ error?: string; campaignId?: string }> {
   const { user, db } = await requireMember();
   const parsed = requestSchema.safeParse(input);
-  if (!parsed.success) return { error: "Invalid preview request. Select up to 1,000 contacts and check message length." };
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message || "Invalid preview request. Select up to 1,000 contacts and check message length." };
   const request = parsed.data;
   // A replay returns the immutable saved preview before resolving changing contact data.
   const { data: existing, error: lookupError } = await db.from("campaigns").select("id,app_request").eq("created_by", user.id).eq("request_id", request.requestId).maybeSingle();
@@ -31,7 +32,7 @@ export async function prepare(input: unknown): Promise<{ error?: string; campaig
     p_subject_template: request.subject, p_body_template: request.body,
     p_recipients: resolved.recipients, p_app_request: request, p_exclusions: resolved.excluded,
   });
-  if (error || typeof id !== "string") return { error: "Preview save could not be confirmed. Retry unchanged input; the same request ID will be retained." };
+  if (error || typeof id !== "string") return { error: error?.message.includes("25 MB") ? "Combined attachments and inline visuals exceed 25 MB per email." : error?.message.includes("Inline visual") ? error.message : "Preview save could not be confirmed. Retry unchanged input; the same request ID will be retained." };
   revalidatePath("/");
   return { campaignId: id };
 }
@@ -39,7 +40,7 @@ export async function prepare(input: unknown): Promise<{ error?: string; campaig
 async function resolveRequest(request: z.infer<typeof requestSchema>, db: Awaited<ReturnType<typeof requireMember>>["db"]) {
   const admin = adminClient();
   const { user } = await requireMember();
-  try { await validateAttachments(user.id, request.attachmentIds); }
+  try { await validateAttachments(user.id, request.attachmentIds, request.inlineAttachmentIds); }
   catch (error) { return { error: error instanceof Error ? error.message : "Attachments unavailable." }; }
   const leads: Lead[] = [];
   for (let start = 0; start < request.leadIds.length; start += 50) {
@@ -69,13 +70,13 @@ async function resolveRequest(request: z.infer<typeof requestSchema>, db: Awaite
 }
 
 const editSchema = z.object({ campaignId: z.uuid(), revision: z.number().int().positive(), editId: z.uuid() }).strict();
-const messageSchema = editSchema.extend({ recipientId: z.uuid(), reset: z.boolean(), subject: z.string().max(998), body: z.string().max(100000) });
+const messageSchema = editSchema.extend({ recipientId: z.uuid(), reset: z.boolean(), subject: z.string().max(998), body: z.string().max(MAX_HTML_BODY_LENGTH) });
 
 export async function editCampaign(input: unknown, previewInput: unknown): Promise<{ error?: string; campaignId?: string }> {
   const { user, db } = await requireMember();
   const parsed = editSchema.safeParse(input), request = requestSchema.safeParse(previewInput);
-  if (!parsed.success || !request.success) return { error: "Invalid draft changes. Check your selection and message." };
-  const { data: campaign } = await db.from("campaigns").select("request_id,status,revision,last_edit").eq("id", parsed.data.campaignId).eq("created_by", user.id).single();
+  if (!parsed.success || !request.success) return { error: (!request.success && request.error.issues[0]?.message) || "Invalid draft changes. Check your selection and message." };
+  const { data: campaign } = await db.from("campaigns").select("request_id,status,revision,last_edit,is_html").eq("id", parsed.data.campaignId).eq("created_by", user.id).single();
   if (!campaign || campaign.status !== "draft") return { error: "This campaign is no longer an editable draft." };
   request.data.requestId = campaign.request_id;
   if (campaign.last_edit?.editId === parsed.data.editId) {
@@ -86,16 +87,29 @@ export async function editCampaign(input: unknown, previewInput: unknown): Promi
   if (campaign.revision !== parsed.data.revision) return { error: "This draft changed in another tab. Refresh before editing." };
   const resolved = await resolveRequest(request.data, db);
   if ("error" in resolved) return resolved;
+  if (campaign.is_html && request.data.isHtml) {
+    const { data: customRows } = await db.from("campaign_recipients").select("close_lead_id,recipient_email,rendered_body").eq("campaign_id", parsed.data.campaignId).eq("customized", true);
+    const retained = new Set(resolved.recipients.map(r => `${r.close_lead_id}:${r.recipient_email}`));
+    const allowedInline = new Set(request.data.inlineAttachmentIds.map(id => id.toLowerCase()));
+    for (const row of customRows ?? []) {
+      if (!retained.has(`${row.close_lead_id}:${row.recipient_email}`)) continue;
+      if (extractReferencedInlineIds(row.rendered_body).some(id => !allowedInline.has(id))) {
+        return { error: "A customized recipient message still references an inline visual you removed. Keep that visual or reset the customized message first." };
+      }
+    }
+  }
   return saveEdit(user.id, parsed.data, { operation: "campaign", editId: parsed.data.editId, request: request.data, recipients: resolved.recipients, exclusions: resolved.excluded });
 }
 
 export async function editMessage(input: unknown): Promise<{ error?: string; campaignId?: string }> {
-  const { user } = await requireMember();
+  const { user, db } = await requireMember();
   const parsed = messageSchema.safeParse(input);
   if (!parsed.success) return { error: "Invalid message changes." };
   const edit = parsed.data;
   if (!edit.reset) {
-    try { validateMessage(edit.subject, edit.body); }
+    const { data: campaign } = await db.from("campaigns").select("is_html,inline_attachment_ids").eq("id", edit.campaignId).eq("created_by", user.id).single();
+    if (!campaign) return { error: "This campaign is no longer available." };
+    try { validateMessage(edit.subject, edit.body, Boolean(campaign.is_html), campaign.inline_attachment_ids ?? []); }
     catch (error) { return { error: error instanceof Error ? error.message : "Invalid message." }; }
   }
   return saveEdit(user.id, edit, { operation: edit.reset ? "reset" : "message", editId: edit.editId, recipientId: edit.recipientId, subject: edit.subject, body: edit.body });
@@ -103,18 +117,21 @@ export async function editMessage(input: unknown): Promise<{ error?: string; cam
 
 const recipientDeliverySchema = editSchema.extend({ recipientId: z.uuid(), cc: ccSchema.nullable(), attachmentIds: attachmentIdsSchema.nullable() }).strict();
 export async function editDelivery(input: unknown): Promise<{ error?: string; campaignId?: string }> {
-  const { user } = await requireMember();
+  const { user, db } = await requireMember();
   const parsed = recipientDeliverySchema.safeParse(input);
   if (!parsed.success) return { error: "Invalid CC or attachment settings." };
   const edit = parsed.data;
-  try { if (edit.attachmentIds) await validateAttachments(user.id, edit.attachmentIds); }
-  catch (error) { return { error: error instanceof Error ? error.message : "Attachments unavailable." }; }
+  if (edit.attachmentIds) {
+    const { data: campaign } = await db.from("campaigns").select("inline_attachment_ids").eq("id", edit.campaignId).eq("created_by", user.id).single();
+    try { await validateAttachments(user.id, edit.attachmentIds, campaign?.inline_attachment_ids ?? []); }
+    catch (error) { return { error: error instanceof Error ? error.message : "Attachments unavailable." }; }
+  }
   return saveEdit(user.id, edit, { operation: "delivery", editId: edit.editId, recipientId: edit.recipientId, cc: edit.cc, attachmentIds: edit.attachmentIds });
 }
 
 async function saveEdit(userId: string, edit: z.infer<typeof editSchema>, payload: object) {
   const { data, error } = await adminClient().rpc("edit_outreach_draft", { p_user_id: userId, p_campaign_id: edit.campaignId, p_revision: edit.revision, p_edit: payload });
-  if (error || typeof data !== "string") return { error: error?.message.includes("Draft changed") ? "This draft changed. Refresh and review the latest version before saving." : error?.message.includes("25 MB") ? "Attachments exceed 25 MB for one or more recipients." : error?.message.includes("Attachment") ? "An attachment is unavailable, duplicated, or not owned by this account." : "Changes could not be confirmed. Retry unchanged input or refresh to check the draft." };
+  if (error || typeof data !== "string") return { error: error?.message.includes("Draft changed") ? "This draft changed. Refresh and review the latest version before saving." : error?.message.includes("25 MB") ? "Combined attachments and inline visuals exceed 25 MB for one or more recipients." : error?.message.includes("Inline visual") ? error.message : error?.message.includes("Attachment") ? "An attachment is unavailable, duplicated, or not owned by this account." : "Changes could not be confirmed. Retry unchanged input or refresh to check the draft." };
   revalidatePath(`/campaigns/${edit.campaignId}`); revalidatePath(`/campaigns/${edit.campaignId}/edit`); revalidatePath("/");
   return { campaignId: data };
 }

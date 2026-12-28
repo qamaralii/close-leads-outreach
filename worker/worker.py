@@ -2,6 +2,7 @@
 import json
 import base64
 import hashlib
+from html.parser import HTMLParser
 import logging
 import os
 import signal
@@ -78,8 +79,9 @@ class API:
         return self.request("https://backend.composio.dev/api/v3.1/tools/execute/proxy", self.composio_headers, payload)
 
     def graph(self, job, method, path, body=None):
+        body_type = "html" if job.get("is_html") else "text"
         try:
-            response = self.proxy(job, method, "https://graph.microsoft.com/v1.0/me/" + path, body, [{"name": "Prefer", "type": "header", "value": 'outlook.body-content-type="text", IdType="ImmutableId"'}])
+            response = self.proxy(job, method, "https://graph.microsoft.com/v1.0/me/" + path, body, [{"name": "Prefer", "type": "header", "value": f'outlook.body-content-type="{body_type}", IdType="ImmutableId"'}])
         except APIHTTPError as exc:
             if exc.code == 429 or exc.code >= 500:
                 raise PreparationPending("Outlook preparation temporarily unavailable") from None
@@ -219,16 +221,64 @@ class Journal:
             LOG.info("outcome_recorded attempt=%s status=%s", attempt_id, receipt["p_status"])
 
 
+class _VisibleText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.skip = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() in ("style", "script", "head", "title", "svg"):
+            self.skip += 1
+
+    def handle_endtag(self, tag):
+        if tag.lower() in ("style", "script", "head", "title", "svg") and self.skip:
+            self.skip -= 1
+
+    def handle_data(self, data):
+        if not self.skip and data:
+            self.parts.append(data)
+
+
+def html_visible_text(markup):
+    parser = _VisibleText()
+    parser.feed(markup)
+    parser.close()
+    return "".join("".join(parser.parts).split())
+
+
+def draft_body_matches(job, draft):
+    draft_body = draft.get("body") or {}
+    content = draft_body.get("content", "")
+    if not job.get("is_html"):
+        return content.replace("\r\n", "\n") == job["body"].replace("\r\n", "\n")
+    if (draft_body.get("contentType") or "").lower() != "html":
+        return False
+    if html_visible_text(content) != html_visible_text(job["body"]):
+        return False
+    lower_content = content.lower()
+    return all(f"cid:{file['content_id']}".lower() in lower_content for file in job.get("inline_attachments") or [])
+
+
 def message_payload(job):
-    return {"subject": job["subject"], "body": {"contentType": "Text", "content": job["body"]},
+    return {"subject": job["subject"], "body": {"contentType": "HTML" if job.get("is_html") else "Text", "content": job["body"]},
             "toRecipients": [{"emailAddress": {"address": job["recipient_email"]}}],
             "ccRecipients": [{"emailAddress": {"address": address}} for address in job.get("cc", [])]}
 
 
 def prepare_draft(api, journal, attempt, job, state):
-    files = job["attachments"]
+    regular_files = list(job.get("attachments") or [])
+    inline_files = list(job.get("inline_attachments") or [])
+    if inline_files and not job.get("is_html"):
+        raise ValueError("Inline attachments require HTML mode")
+    files = regular_files + inline_files
     if len(files) > 20 or sum(file["size_bytes"] for file in files) > MAX_ATTACHMENT_BYTES:
         raise ValueError("Attachments exceed the configured limit")
+    if len({file["id"] for file in files}) != len(files) or len({file["name"].lower() for file in files}) != len(files):
+        raise ValueError("Attachments must have distinct IDs and filenames")
+    for file in inline_files:
+        if not isinstance(file.get("content_id"), str) or not file["content_id"].strip():
+            raise ValueError("Invalid inline attachment content ID")
     # Verify every source file before touching Outlook. At most 25 MB per job.
     contents = {file["id"]: api.attachment(file) for file in files}
     if not state.get("draft_id"):
@@ -263,6 +313,7 @@ def prepare_draft(api, journal, attempt, job, state):
     sessions = state.setdefault("sessions", {})
     for file in files:
         fid, content = file["id"], contents[file["id"]]
+        is_inline = bool(file.get("is_inline"))
         # Graph's reported attachment size can include storage overhead. Match
         # unique names here and verify actual decoded bytes/checksums below.
         matching = [a for a in attached if a.get("name") == file["name"]]
@@ -278,8 +329,17 @@ def prepare_draft(api, journal, attempt, job, state):
         if len(content) < 3_000_000:
             # POST may succeed with a lost response: next pass inspects the draft
             # before attaching again. Distinct filenames make reconciliation exact.
+            attachment_payload = {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": file["name"],
+                "contentType": file["content_type"],
+                "contentBytes": base64.b64encode(content).decode("ascii"),
+            }
+            if is_inline:
+                attachment_payload["isInline"] = True
+                attachment_payload["contentId"] = file["content_id"]
             try:
-                api.graph(job, "POST", draft_path + "/attachments", {"@odata.type": "#microsoft.graph.fileAttachment", "name": file["name"], "contentType": file["content_type"], "contentBytes": base64.b64encode(content).decode("ascii")})
+                api.graph(job, "POST", draft_path + "/attachments", attachment_payload)
             except APIHTTPError:
                 raise
             except Exception:
@@ -296,7 +356,16 @@ def prepare_draft(api, journal, attempt, job, state):
                     raise PreparationPending("Upload session expired or finished; checking draft")
                 session["offset"] = int(current["nextExpectedRanges"][0].split("-")[0])
             if not session:
-                new = api.graph(job, "POST", draft_path + "/attachments/createUploadSession", {"AttachmentItem": {"attachmentType": "file", "name": file["name"], "size": len(content)}})
+                attachment_item = {
+                    "attachmentType": "file",
+                    "name": file["name"],
+                    "size": len(content),
+                    "contentType": file["content_type"],
+                }
+                if is_inline:
+                    attachment_item["isInline"] = True
+                    attachment_item["contentId"] = file["content_id"]
+                new = api.graph(job, "POST", draft_path + "/attachments/createUploadSession", {"AttachmentItem": attachment_item})
                 session = {"url": new["uploadUrl"], "offset": 0}
                 sessions[fid] = session
                 journal.save_state(attempt, state)
@@ -326,7 +395,7 @@ def prepare_draft(api, journal, attempt, job, state):
     if (
         draft.get("isDraft") is not True
         or draft.get("subject") != job["subject"]
-        or draft.get("body", {}).get("content", "").replace("\r\n", "\n") != job["body"].replace("\r\n", "\n")
+        or not draft_body_matches(job, draft)
         or (draft_sender and draft_sender.strip().lower() != job["sender_email"].strip().lower())
         or addresses("replyTo")
         or addresses("toRecipients") != [job["recipient_email"].strip().lower()]
@@ -344,6 +413,12 @@ def prepare_draft(api, journal, attempt, job, state):
             raise ValueError("Could not verify prepared Outlook attachment") from None
         if len(raw) != file["size_bytes"] or hashlib.sha256(raw).hexdigest() != file["sha256"]:
             raise ValueError("Prepared Outlook attachment changed")
+        if file.get("is_inline"):
+            remote_cid = (remote.get("contentId") or "").strip().strip("<>").lower()
+            if remote.get("isInline") is not True or remote_cid != file["content_id"].lower():
+                raise ValueError("Prepared inline Outlook attachment metadata changed")
+        elif remote.get("isInline") is True:
+            raise ValueError("Prepared regular Outlook attachment became inline")
     return draft_path
 
 
@@ -385,13 +460,13 @@ def execute(api, journal, row):
         return
     draft_path = None
     try:
-        if job.get("campaign_id") != row["campaign_id"] or job.get("recipient_id") != (row.get("recipient_id") or row.get("id")) or job.get("is_html") is not False:
+        if job.get("campaign_id") != row["campaign_id"] or job.get("recipient_id") != (row.get("recipient_id") or row.get("id")) or not isinstance(job.get("is_html"), bool):
             raise RuntimeError("Stored job mismatch")
         for key in ("entity_id", "connected_account_id", "sender_email", "recipient_email", "subject", "body"):
             if not isinstance(job.get(key), str) or not job[key].strip():
                 raise RuntimeError("Incomplete stored job")
         api.preflight(job)
-        if job.get("attachments"):
+        if job.get("attachments") or job.get("inline_attachments"):
             draft_path = prepare_draft(api, journal, attempt, job, state)
             api.preflight(job)
     except PreparationPending:

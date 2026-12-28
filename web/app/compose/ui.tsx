@@ -1,13 +1,24 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { prepare, editCampaign } from "../actions";
 import type { ContactSort, SortDirection } from "@/lib/contact-directory";
 import { DeliveryFields } from "../delivery-fields";
-import type { Delivery } from "@/lib/delivery";
+import type { Attachment, Delivery } from "@/lib/delivery";
 import { SyncControls } from "./sync-controls";
+import { HtmlPreview } from "../html-preview";
+import { InlineMediaFields } from "../inline-media-fields";
+import {
+  analyzeHtmlCompatibility,
+  escapeHtml,
+  HTML_SNIPPETS,
+  MAX_HTML_BODY_LENGTH,
+  MAX_PLAIN_BODY_LENGTH,
+} from "@/lib/html-email";
+
 type Contact = { close_lead_id: string; contact_name: string | null; company_name: string | null; email: string | null; close_created_at: string | null };
-type Draft = { id: string; revision: number; requestId: string; leadIds: string[]; subject: string; body: string; cc?: string[]; attachmentIds?: string[]; savedContacts?: { close_lead_id: string; recipient_name: string | null; recipient_email: string }[] };
+type Draft = { id: string; revision: number; requestId: string; leadIds: string[]; subject: string; body: string; isHtml?: boolean; cc?: string[]; attachmentIds?: string[]; inlineAttachmentIds?: string[]; savedContacts?: { close_lead_id: string; recipient_name: string | null; recipient_email: string }[] };
+
 export function Composer({ draft }: { draft?: Draft }) {
   const router = useRouter();
   const [contacts, setContacts] = useState<Contact[]>([]), [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
@@ -19,8 +30,17 @@ export function Composer({ draft }: { draft?: Draft }) {
   const [retry, setRetry] = useState(0);
   const syncCompleted = useCallback(() => setRetry(value => value + 1), []);
   const [subject, setSubject] = useState(draft?.subject ?? "Hello {{company}}"), [body, setBody] = useState(draft?.body ?? "Hi {{first_name}},\n\n");
+  const [isHtml, setIsHtml] = useState(Boolean(draft?.isHtml));
+  const [editorTab, setEditorTab] = useState<"edit" | "preview">("edit");
+  const [inlineAttachmentIds, setInlineAttachmentIds] = useState<string[]>(draft?.inlineAttachmentIds ?? []);
+  const [inlineFiles, setInlineFiles] = useState<Attachment[]>([]);
+  const [inlineBusy, setInlineBusy] = useState(false);
+  const [importError, setImportError] = useState("");
   const [delivery, setDelivery] = useState<Delivery>({ cc: draft?.cc ?? [], attachmentIds: draft?.attachmentIds ?? [] }), [deliveryBusy, setDeliveryBusy] = useState(false);
   const [requestId, setRequestId] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => { setRequestId(crypto.randomUUID()); }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -44,16 +64,104 @@ export function Composer({ draft }: { draft?: Draft }) {
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [q, page, sort, direction, retry]);
+
   function edited() { setRequestId(crypto.randomUUID()); }
+
+  function switchMode(nextHtml: boolean) {
+    if (nextHtml === isHtml) return;
+    setIsHtml(nextHtml);
+    setEditorTab("edit");
+    setImportError("");
+    if (!nextHtml) setInlineAttachmentIds([]);
+    if (nextHtml && (!body.trim() || body.trim() === "Hi {{first_name}},")) {
+      setBody(HTML_SNIPPETS[0].html);
+    }
+    edited();
+  }
+
+  function insertAtCursor(snippet: string) {
+    setEditorTab("edit");
+    const el = textareaRef.current;
+    if (el && typeof el.selectionStart === "number" && typeof el.selectionEnd === "number") {
+      const start = el.selectionStart, end = el.selectionEnd;
+      const next = body.slice(0, start) + snippet + body.slice(end);
+      setBody(next);
+      edited();
+      requestAnimationFrame(() => {
+        el.focus();
+        const cursor = start + snippet.length;
+        el.setSelectionRange(cursor, cursor);
+      });
+    } else {
+      setBody(current => (current ? `${current}\n${snippet}` : snippet));
+      edited();
+    }
+  }
+
+  async function importSourceFile(file: File | undefined) {
+    if (!file) return;
+    setImportError("");
+    if (file.size > MAX_HTML_BODY_LENGTH) {
+      setImportError(`File exceeds ${MAX_HTML_BODY_LENGTH.toLocaleString()} characters. Upload large visuals via Embedded visuals instead.`);
+      return;
+    }
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    if (!["html", "htm", "svg"].includes(ext)) {
+      setImportError("Import accepts .html, .htm, or .svg files.");
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (!text.trim()) { setImportError("Imported file is empty."); return; }
+      if (ext === "svg") {
+        insertAtCursor(text.trim());
+      } else {
+        setBody(text);
+        edited();
+      }
+    } catch {
+      setImportError("Could not read the selected file.");
+    }
+  }
+
+  const samplePreviewHtml = useMemo(() => {
+    if (!isHtml) return "";
+    const firstSelected = contacts.find(c => selected.includes(c.close_lead_id));
+    const sampleFirst = firstSelected?.contact_name?.trim().split(/\s+/)[0] || "Alex";
+    const sampleCompany = firstSelected?.company_name?.trim() || "Acme Corp";
+    return body.replace(/(?<!\{)\{\{\s*(first_name|company)\s*\}\}(?!\})/g, (_, key: string) =>
+      escapeHtml(key === "first_name" ? sampleFirst : sampleCompany),
+    );
+  }, [isHtml, body, contacts, selected]);
+
+  const htmlWarnings = useMemo(
+    () => (isHtml ? analyzeHtmlCompatibility(body, inlineFiles) : []),
+    [isHtml, body, inlineFiles],
+  );
+
+  const maxBodyLength = isHtml ? MAX_HTML_BODY_LENGTH : MAX_PLAIN_BODY_LENGTH;
+  const switchingFormat = Boolean(draft && Boolean(draft.isHtml) !== isHtml);
+
   async function save() {
     setPending(true); setError("");
-    try { const input = { requestId: draft?.requestId ?? requestId, leadIds: selected, subject, body, ...delivery };
+    try {
+      const input = {
+        requestId: draft?.requestId ?? requestId,
+        leadIds: selected,
+        subject,
+        body,
+        isHtml,
+        cc: delivery.cc,
+        attachmentIds: delivery.attachmentIds,
+        inlineAttachmentIds: isHtml ? inlineAttachmentIds : [],
+      };
       const result = draft ? await editCampaign({ campaignId: draft.id, revision: draft.revision, editId: requestId }, input) : await prepare(input);
       if (result.campaignId) { router.push(`/campaigns/${result.campaignId}`); router.refresh(); }
       else setError(result.error ?? "Preview failed.");
     } catch { setError("Response lost. Retry unchanged input to reuse the same request ID."); }
     finally { setPending(false); }
   }
+
   return <div className="composer-grid">
     <section className="contact-panel" aria-labelledby="contacts-heading">
       <div className="panel-heading"><div><h2 id="contacts-heading"><span className="step-number">1</span>Select contacts</h2><p>Choose who you’d like to reach.</p></div><span className="badge">Close directory</span></div>
@@ -77,14 +185,68 @@ export function Composer({ draft }: { draft?: Draft }) {
       <div className="pagination"><span>{loading ? "Updating contacts…" : contactError ? "Contacts unavailable" : `${count.toLocaleString()} contacts · Page ${page + 1} of ${Math.max(1, Math.ceil(count / 25))}`}</span><div className="pagination-actions"><button className="secondary" disabled={loading || page === 0} onClick={() => setPage(page - 1)}>Previous</button><button className="secondary" disabled={loading || !!contactError || (page + 1) * 25 >= count} onClick={() => setPage(page + 1)}>Next</button></div></div>
     </section>
     <section className="compose-panel" aria-labelledby="compose-heading">
-      <div className="panel-heading"><div><h2 id="compose-heading"><span className="step-number">2</span>Compose</h2><p>Make every message feel personal.</p></div><span className="badge">Plain text</span></div>
+      <div className="panel-heading">
+        <div><h2 id="compose-heading"><span className="step-number">2</span>Compose</h2><p>Make every message feel personal.</p></div>
+        <div className="segmented" role="group" aria-label="Message format">
+          <button type="button" className={!isHtml ? "segmented-active" : "quiet"} disabled={pending} onClick={() => switchMode(false)}>Plain text</button>
+          <button type="button" className={isHtml ? "segmented-active" : "quiet"} disabled={pending} onClick={() => switchMode(true)}>HTML &amp; visuals</button>
+        </div>
+      </div>
        <label>Subject <span className="input-count">{subject.length}/998</span><input maxLength={998} disabled={pending} value={subject} onChange={e => { setSubject(e.target.value); edited(); }} /></label>
-       <label>Message <span className="input-count">{body.length.toLocaleString()}/100,000</span><textarea aria-describedby="placeholder-help" maxLength={100000} disabled={pending} value={body} onChange={e => { setBody(e.target.value); edited(); }} /></label>
-       <p className="field-help" id="placeholder-help">Personalize with <code>{"{{first_name}}"}</code> and <code>{"{{company}}"}</code>. You’ll review every filled-in message before sending.</p>
+       {isHtml && (
+         <div className="html-toolbar">
+           <div className="segmented" role="group" aria-label="HTML editor view">
+             <button type="button" className={editorTab === "edit" ? "segmented-active" : "quiet"} onClick={() => setEditorTab("edit")}>HTML code</button>
+             <button type="button" className={editorTab === "preview" ? "segmented-active" : "quiet"} onClick={() => setEditorTab("preview")}>Live preview</button>
+           </div>
+           <div className="row">
+             <input ref={importInputRef} type="file" accept=".html,.htm,.svg" className="visually-hidden" onChange={e => { void importSourceFile(e.target.files?.[0]); e.target.value = ""; }} />
+             <button type="button" className="secondary" disabled={pending} onClick={() => importInputRef.current?.click()}>Import .html / .svg</button>
+           </div>
+         </div>
+       )}
+       {isHtml && editorTab === "edit" && (
+         <div className="snippet-bar">
+           <span className="field-help">Starter templates:</span>
+           {HTML_SNIPPETS.map(snippet => (
+             <button key={snippet.id} type="button" className="quiet" title={snippet.description} disabled={pending} onClick={() => { setBody(snippet.html); edited(); }}>
+               {snippet.label}
+             </button>
+           ))}
+         </div>
+       )}
+       {importError && <p className="error" role="alert">{importError}</p>}
+       {isHtml && editorTab === "preview" ? (
+         <div className="composer-preview-wrap">
+           <HtmlPreview html={samplePreviewHtml} inlineFiles={inlineFiles} title="Live HTML email preview" />
+           <p className="field-help">Preview uses sample contact values for <code>{"{{first_name}}"}</code> and <code>{"{{company}}"}</code>. You’ll review every recipient’s exact rendered email next.</p>
+         </div>
+       ) : (
+         <label>{isHtml ? "HTML message" : "Message"} <span className="input-count">{body.length.toLocaleString()}/{maxBodyLength.toLocaleString()}</span><textarea ref={textareaRef} className={isHtml ? "code-editor" : undefined} aria-describedby="placeholder-help" maxLength={maxBodyLength} disabled={pending} value={body} onChange={e => { setBody(e.target.value); edited(); }} /></label>
+       )}
+       <p className="field-help" id="placeholder-help">Personalize with <code>{"{{first_name}}"}</code> and <code>{"{{company}}"}</code>{isHtml ? " (HTML-escaped automatically). Scripts, iframes, and on* handlers are blocked." : ". You’ll review every filled-in message before sending."}</p>
+       {isHtml && htmlWarnings.length > 0 && (
+         <div className="warning compat-warnings" role="status">
+           <strong>Email client compatibility notes</strong>
+           <ul>{htmlWarnings.map(w => <li key={w.code}>{w.message}</li>)}</ul>
+         </div>
+       )}
+       {isHtml && (
+         <InlineMediaFields
+           ids={inlineAttachmentIds}
+           onChange={next => { setInlineAttachmentIds(next); edited(); }}
+           onInsert={insertAtCursor}
+           onFilesChange={setInlineFiles}
+           otherFileCount={delivery.attachmentIds.length}
+           otherFileBytes={0}
+           disabled={pending}
+           onBusy={setInlineBusy}
+         />
+       )}
        <div className="delivery-defaults"><h3>Campaign delivery defaults</h3><p className="field-help">Applied to every personalized email. You can override these for individual recipients on the review page.</p><DeliveryFields value={delivery} onChange={value => { setDelivery(value); edited(); }} disabled={pending} onBusy={setDeliveryBusy} />{delivery.cc.length > 0 && <p className="notice">Each CC address will receive a separate copy for every selected contact.</p>}</div>
       <div className="compose-footer"><p className="muted">{selected.length ? `${selected.length} contact${selected.length === 1 ? "" : "s"} selected for preview` : "Select contacts to create your preview."}</p>
-        {draft && <p className="field-help">Customized messages are preserved for retained recipients with the same email address. Reset them on the review page to use the updated template.</p>}
-         {error && <p className="error" role="alert">{error}</p>}<button disabled={pending || deliveryBusy || !selected.length || !requestId || !subject.trim() || !body.trim()} onClick={save}>{pending ? "Saving preview…" : draft ? "Save changes & review →" : "Create saved preview →"}</button>{draft && <button className="secondary" disabled={pending || deliveryBusy} onClick={() => router.push(`/campaigns/${draft.id}`)}>Cancel</button>}<small>This saves a draft. Sending requires your confirmation.</small>
+        {draft && <p className="field-help">{switchingFormat ? "Switching between Plain text and HTML will reset customized recipient messages to the updated template." : "Customized messages are preserved for retained recipients with the same email address. Reset them on the review page to use the updated template."}</p>}
+         {error && <p className="error" role="alert">{error}</p>}<button disabled={pending || deliveryBusy || inlineBusy || !selected.length || !requestId || !subject.trim() || !body.trim()} onClick={save}>{pending ? "Saving preview…" : draft ? "Save changes & review →" : "Create saved preview →"}</button>{draft && <button className="secondary" disabled={pending || deliveryBusy || inlineBusy} onClick={() => router.push(`/campaigns/${draft.id}`)}>Cancel</button>}<small>This saves a draft. Sending requires your confirmation.</small>
       </div>
     </section>
   </div>;

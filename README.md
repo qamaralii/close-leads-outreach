@@ -17,6 +17,10 @@ campaign lifecycle RPCs, and a separate sequential Python worker on Railway.
   rescheduling, and returning scheduled campaigns to draft before their send time.
 - CC and attachments have campaign defaults with independent per-recipient overrides.
   Private uploads support up to 20 files and 25 MB of combined raw bytes per email.
+- Campaigns support **Plain text** or **HTML & visuals** mode with sandboxed live
+  previews, starter email templates, `.html`/`.svg` import, inline CID media uploads
+  (animated GIF, PNG, JPEG, WebP, SVG), hosted `https://` image URLs, HTML-escaped
+  personalization, and email-client compatibility warnings.
 - Active members can request a shared Close lead sync from the composer, with
   progress, retries, and automatic contact-directory refresh on completion.
 - A distinct confirmation action submits the reviewed campaign revision. No caller-controlled
@@ -46,6 +50,7 @@ Apply migrations in order. Do not rerun migrations already applied:
 8. `supabase/migrations/202611110008_email_delivery.sql`
 9. `supabase/migrations/202611110009_attachment_storage.sql`
 10. `supabase/migrations/202611160010_close_lead_sync.sql`
+11. `supabase/migrations/202611170011_html_inline_media.sql`
 
 The third migration adds app request/exclusion snapshots and a service-only RPC
 that serializes duplicate preview requests. Unchanged retries return the same
@@ -171,6 +176,34 @@ against the original draft before another upload. If draft creation stays uncert
 and no matching draft can be found, preparation remains pending for operator
 reconciliation; it does not blindly create and send another message. Expired upload
 sessions can be replaced after checking the draft for completed attachments.
+
+### HTML emails and embedded visuals (GIF, images, SVG)
+
+Apply **011 before deploying the updated worker and web app**. Deploy the updated
+email worker before enabling HTML mode in the web app. Legacy workers calling
+`begin_outreach_send` are blocked from dispatching HTML campaigns.
+
+In the composer, switch between **Plain text** and **HTML & visuals** mode:
+- Paste or edit raw HTML, load a local `.html`/`.svg` file, or start from built-in
+  table-based email templates.
+- `{{first_name}}` and `{{company}}` are automatically HTML-escaped inside HTML bodies
+  (subjects remain plain text). Nested CSS `@media` / `@keyframes` braces inside
+  `<style>` blocks are supported.
+- Upload **GIF (animated), PNG, JPEG, WebP, or SVG** files as private inline visuals
+  and insert them via `cid:media-<uuid>` (or reference hosted `https://` image/GIF URLs).
+  Inline visuals share the 20-file / 25 MB combined limit and distinct-filename rule
+  with regular attachments.
+- The server rejects `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<base>`,
+  `<meta http-equiv="refresh">`, inline `on*` handlers, `javascript:`/`vbscript:`/`data:text/html`
+  URLs, and unknown `cid:` references. Browser previews render inside a sandboxed
+  `<iframe sandbox="">` with scripts disabled.
+- The UI surfaces non-blocking email-client compatibility warnings (notably that Gmail
+  and Outlook strip `<svg>` and CSS animations, recommending animated GIF/PNG for
+  universal delivery).
+- The email worker sends HTML bodies with `contentType: "HTML"`, attaches referenced
+  inline visuals to Outlook drafts with `isInline: true` and `contentId`, and verifies
+  the saved draft's visible text, expected `cid:` references, and inline attachment
+  metadata/checksums before consuming the one-time dispatch gate.
 
 ### Manual Close lead sync
 

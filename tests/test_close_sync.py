@@ -211,7 +211,7 @@ class CloseSyncTests(unittest.TestCase):
         request = opened.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.close.com/api/v1/export/lead/")
         self.assertEqual(request.get_header("Authorization"), "Basic " + base64.b64encode(b"secret:").decode())
-        self.assertEqual(json.loads(request.data), {"format": "json", "type": "leads", "date_format": "iso8601", "send_done_email": False})
+        self.assertEqual(json.loads(request.data), {"format": "json", "type": "leads", "send_done_email": False})
 
     def test_json_export_expands_all_contacts_and_emails_and_supports_zip_and_ndjson(self):
         leads = [

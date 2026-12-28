@@ -130,7 +130,7 @@ class Close:
             raise SyncFailure("Could not reach Close or parse its response.", True) from None
 
     def create_export(self):
-        result = self.request("export/lead/", {"format": "json", "type": "leads", "date_format": "iso8601", "send_done_email": False})
+        result = self.request("export/lead/", {"format": "json", "type": "leads", "send_done_email": False})
         export_id = result.get("id", "")
         if not isinstance(export_id, str) or not re.fullmatch(r"expo_[A-Za-z0-9]+", export_id):
             raise SyncFailure("Close did not return a valid export ID.", True)

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { requestSchema, resolvePreview, validateMessage, type Lead } from "../lib/preview";
-import { analyzeHtmlCompatibility, buildInlineImgTag, inlineCidUrl, validateHtmlEmail } from "../lib/html-email";
+import { analyzeHtmlCompatibility, buildInlineImgTag, inlineCidUrl, simulateOutlookHtml, validateHtmlEmail } from "../lib/html-email";
 
 const lead: Lead = {
   close_lead_id: "lead_A",
@@ -100,4 +100,34 @@ test("compatibility analyzer warns on SVG, CSS animations, video, data URIs, HTT
     [{ id: gifId, name: "anim.gif", content_type: "image/gif" }],
   );
   assert.deepEqual(cleanWarnings, []);
+});
+
+test("gradient warning distinguishes missing fallbacks and Outlook simulation strips gradients, SVG, and animations", () => {
+  const noFallback = `<td style="background:linear-gradient(135deg,#163832 0%,#1f5148 100%);color:#ffffff;">Hello</td>`;
+  const noFallbackWarn = analyzeHtmlCompatibility(noFallback).find(w => w.code === "css_gradient");
+  assert.ok(noFallbackWarn);
+  assert.match(noFallbackWarn.message, /background: shorthand/);
+
+  const withFallback = `<td bgcolor="#163832" style="background-color:#163832;background-image:linear-gradient(135deg,#163832 0%,#1f5148 100%);color:#ffffff;">Hello</td>`;
+  const withFallbackWarn = analyzeHtmlCompatibility(withFallback).find(w => w.code === "css_gradient");
+  assert.ok(withFallbackWarn);
+  assert.match(withFallbackWarn.message, /Outlook-safe preview/);
+
+  const gifId = randomUUID();
+  const simulated = simulateOutlookHtml(
+    `<style>@keyframes twinkle { 0% { opacity: 0.3; } 100% { opacity: 1; } } .star { animation: twinkle 2s infinite; color: gold; }</style>` +
+      noFallback +
+      withFallback +
+      `<svg><circle r="5"/></svg><img src="cid:media-${gifId}"><img src="data:image/png;base64,AA==">`,
+  );
+  assert.doesNotMatch(simulated, /linear-gradient/i);
+  assert.doesNotMatch(simulated, /@keyframes/i);
+  assert.doesNotMatch(simulated, /animation:/i);
+  assert.doesNotMatch(simulated, /<svg/i);
+  assert.doesNotMatch(simulated, /data:image\/png/i);
+  // Preserves solid bgcolor/background-color fallback, regular CSS colors, and inline CID images.
+  assert.match(simulated, /bgcolor="#163832"/i);
+  assert.match(simulated, /background-color:#163832/i);
+  assert.match(simulated, /color:\s*gold/i);
+  assert.match(simulated, new RegExp(`cid:media-${gifId}`, "i"));
 });

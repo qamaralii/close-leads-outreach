@@ -13,7 +13,7 @@ export const INLINE_MEDIA_ACCEPT =
   ".gif,.png,.jpg,.jpeg,.webp,.svg,image/gif,image/png,image/jpeg,image/webp,image/svg+xml";
 
 export type HtmlWarning = {
-  code: "svg" | "css_animation" | "media_tag" | "data_uri" | "insecure_http" | "gmail_clip";
+  code: "svg" | "css_animation" | "css_gradient" | "media_tag" | "data_uri" | "insecure_http" | "gmail_clip";
   message: string;
 };
 
@@ -161,6 +161,26 @@ export function analyzeHtmlCompatibility(
         "CSS animations are ignored by Gmail and most Outlook clients. Use an animated GIF for cross-client motion.",
     });
   }
+  const hasAnyGradient = /(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(html);
+  if (hasAnyGradient) {
+    let missingFallback = false;
+    for (const tagMatch of html.matchAll(/<[a-zA-Z][^>]*>/g)) {
+      const tag = tagMatch[0];
+      if (!/(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(tag)) continue;
+      const usesBackgroundShorthand = /(?:^|[;"'\s])background\s*:\s*[^;"']*gradient\s*\(/i.test(tag);
+      const hasSolidFallback = /\bbgcolor\s*=/i.test(tag) || /(?:^|[;"'\s])background-color\s*:/i.test(tag);
+      if (usesBackgroundShorthand || !hasSolidFallback) {
+        missingFallback = true;
+        break;
+      }
+    }
+    warnings.push({
+      code: "css_gradient",
+      message: missingFallback
+        ? "CSS gradients in background: shorthand are stripped by Outlook, turning the area white/transparent (light text can become invisible). Set a solid bgcolor and background-color fallback, and put gradients only in background-image:."
+        : "CSS gradients are ignored by Outlook; verify solid bgcolor and background-color fallbacks using Outlook-safe preview.",
+    });
+  }
   if (/<\s*(video|audio)\b/i.test(html)) {
     warnings.push({
       code: "media_tag",
@@ -192,6 +212,122 @@ export function analyzeHtmlCompatibility(
   return warnings;
 }
 
+function stripAtKeyframes(css: string) {
+  let out = "";
+  let i = 0;
+  while (i < css.length) {
+    const match = /@(?:-\w+-)?keyframes\b/i.exec(css.slice(i));
+    if (!match) {
+      out += css.slice(i);
+      break;
+    }
+    out += css.slice(i, i + match.index);
+    const open = css.indexOf("{", i + match.index);
+    if (open === -1) break;
+    let depth = 0;
+    let cursor = open;
+    for (; cursor < css.length; cursor++) {
+      if (css[cursor] === "{") depth++;
+      else if (css[cursor] === "}") {
+        depth--;
+        if (depth === 0) {
+          cursor++;
+          break;
+        }
+      }
+    }
+    i = cursor;
+  }
+  return out;
+}
+
+function stripOutlookDeclarations(declarations: string) {
+  const parts: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < declarations.length; i++) {
+    const ch = declarations[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote && declarations[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === "(") {
+      parenDepth++;
+      current += ch;
+    } else if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current += ch;
+    } else if (ch === ";" && parenDepth === 0) {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current);
+  const kept = parts.filter(part => {
+    const colon = part.indexOf(":");
+    if (colon === -1) return false;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part.slice(colon + 1);
+    if (prop === "animation" || prop.startsWith("animation-")) return false;
+    if ((prop === "background" || prop === "background-image") && /gradient\s*\(/i.test(val)) return false;
+    return true;
+  });
+  return kept.map(part => part.trim()).filter(Boolean).join(";");
+}
+
+/**
+ * Approximates Outlook's HTML/CSS stripping for previewing:
+ * removes <svg>, <video>/<audio>, @keyframes/animation, CSS gradients,
+ * raw data: image URIs, and .svg image sources while preserving solid
+ * bgcolor/background-color fallbacks and non-SVG cid: inline images.
+ */
+export function simulateOutlookHtml(html: string) {
+  let out = html
+    .replace(/<\s*svg\b[\s\S]*?<\s*\/\s*svg\s*>/gi, "")
+    .replace(/<\s*svg\b[^>]*\/\s*>/gi, "")
+    .replace(/<\s*(video|audio)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+    .replace(/<\s*(video|audio)\b[^>]*\/\s*>/gi, "");
+
+  out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_, attrs: string, css: string) => {
+    const cleaned = stripAtKeyframes(css).replace(/([^{}]+)\{([^{}]*)\}/g, (block, sel: string, body: string) => {
+      if (sel.trim().startsWith("@")) return block;
+      return `${sel}{${stripOutlookDeclarations(body)}}`;
+    });
+    return `<style${attrs}>${cleaned}</style>`;
+  });
+
+  out = out.replace(
+    /(\bstyle\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,
+    (_, prefix: string, doubleVal?: string, singleVal?: string) => {
+      const quote = doubleVal !== undefined ? '"' : "'";
+      const cleaned = stripOutlookDeclarations(doubleVal ?? singleVal ?? "");
+      return `${prefix}${quote}${cleaned}${quote}`;
+    },
+  );
+
+  // Outlook blocks raw data: image URIs and .svg image sources (inline CID images are substituted later).
+  out = out.replace(
+    /(\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,
+    (match, prefix: string, doubleVal?: string, singleVal?: string) => {
+      const value = (doubleVal ?? singleVal ?? "").trim();
+      if (/^data:/i.test(value) || /\.svg(?:$|[?#])/i.test(value)) {
+        const quote = doubleVal !== undefined ? '"' : "'";
+        return `${prefix}${quote}${quote}`;
+      }
+      return match;
+    },
+  );
+
+  return out;
+}
+
 export function buildInlineImgTag(file: { id: string; name: string }) {
   const alt = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Embedded visual";
   return `<img src="${inlineCidUrl(file.id)}" alt="${escapeHtml(alt)}" style="display:block;max-width:100%;height:auto;border:0;border-radius:8px;" />`;
@@ -212,16 +348,16 @@ export const HTML_SNIPPETS: { id: string; label: string; description: string; ht
     id: "clean-card",
     label: "Clean card",
     description: "Table-based responsive card with CTA button",
-    html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f4f5f7" style="background-color:#f4f5f7;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <tr>
     <td align="center">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e4e7ec;border-radius:12px;overflow:hidden;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e4e7ec;border-radius:12px;overflow:hidden;">
         <tr>
           <td style="padding:32px 32px 24px;color:#172033;font-size:15px;line-height:1.65;">
             <p style="margin:0 0 16px;">Hi {{first_name}},</p>
             <p style="margin:0 0 16px;">Wanted to share a quick update tailored for <strong>{{company}}</strong>.</p>
             <p style="margin:24px 0;">
-              <a href="https://example.com" style="display:inline-block;padding:12px 22px;background:#2854c5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">Explore details</a>
+              <a href="https://example.com" style="display:inline-block;padding:12px 22px;background-color:#2854c5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">Explore details</a>
             </p>
             <p style="margin:0;color:#667085;font-size:14px;">Best regards,<br />Your Team</p>
           </td>
@@ -235,14 +371,14 @@ export const HTML_SNIPPETS: { id: string; label: string; description: string; ht
     id: "hero-visual",
     label: "Hero + GIF/visual",
     description: "Header banner ready for an inline GIF or image",
-    html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f4f5f7" style="background-color:#f4f5f7;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <tr>
     <td align="center">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e4e7ec;border-radius:12px;overflow:hidden;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e4e7ec;border-radius:12px;overflow:hidden;">
         <tr>
-          <td style="background:#172033;padding:28px 32px;color:#ffffff;">
+          <td bgcolor="#172033" style="background-color:#172033;padding:28px 32px;color:#ffffff;">
             <p style="margin:0 0 6px;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#93b4ff;font-weight:700;">Product Highlight</p>
-            <h1 style="margin:0;font-size:24px;line-height:1.25;font-weight:700;">Built for {{company}}</h1>
+            <h1 style="margin:0;font-size:24px;line-height:1.25;font-weight:700;color:#ffffff;">Built for {{company}}</h1>
           </td>
         </tr>
         <tr>
@@ -254,7 +390,7 @@ export const HTML_SNIPPETS: { id: string; label: string; description: string; ht
           <td style="padding:24px 32px 32px;color:#172033;font-size:15px;line-height:1.65;">
             <p style="margin:0 0 16px;">Hi {{first_name}},</p>
             <p style="margin:0 0 20px;">Here is a quick look at what we put together for your team.</p>
-            <a href="https://example.com" style="display:inline-block;padding:12px 22px;background:#2854c5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">Book a quick walkthrough</a>
+            <a href="https://example.com" style="display:inline-block;padding:12px 22px;background-color:#2854c5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">Book a quick walkthrough</a>
           </td>
         </tr>
       </table>

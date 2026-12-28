@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { Attachment } from "@/lib/delivery";
-import { extractReferencedInlineIds, inferMediaType } from "@/lib/html-email";
+import { extractReferencedInlineIds, inferMediaType, simulateOutlookHtml } from "@/lib/html-email";
 
 const dataUrlCache = new Map<string, Promise<string>>();
 
@@ -52,6 +52,7 @@ export function HtmlPreview({
   compact?: boolean;
 }) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [clientMode, setClientMode] = useState<"modern" | "outlook">("modern");
   const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
   const [mediaError, setMediaError] = useState("");
   const referencedIds = useMemo(() => extractReferencedInlineIds(html), [html]);
@@ -89,35 +90,63 @@ export function HtmlPreview({
   }, [missingKey, filesById]);
 
   const srcDoc = useMemo(() => {
-    const replaced = html.replace(
+    const base = clientMode === "outlook" ? simulateOutlookHtml(html) : html;
+    const replaced = base.replace(
       /cid:media-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi,
-      (match, id: string) => resolvedUrls[id.toLowerCase()] ?? match,
+      (match, id: string) => {
+        const lower = id.toLowerCase();
+        const file = filesById.get(lower);
+        if (clientMode === "outlook" && file && inferMediaType(file.name, file.content_type) === "image/svg+xml") {
+          return "";
+        }
+        return resolvedUrls[lower] ?? match;
+      },
     );
     return wrapHtmlDocument(replaced);
-  }, [html, resolvedUrls]);
+  }, [html, resolvedUrls, clientMode, filesById]);
 
   return (
     <div className="html-preview-shell">
       <div className="html-preview-bar">
         <span className="field-help">
-          Sandboxed preview (scripts disabled)
+          {clientMode === "outlook"
+            ? "Outlook-safe simulation (gradients, SVG & CSS animations stripped)"
+            : "Sandboxed preview (scripts disabled)"}
           {missingKey ? " · Loading visuals…" : ""}
         </span>
-        <div className="segmented" role="group" aria-label="Preview width">
-          <button
-            type="button"
-            className={viewport === "desktop" ? "segmented-active" : "quiet"}
-            onClick={() => setViewport("desktop")}
-          >
-            Desktop
-          </button>
-          <button
-            type="button"
-            className={viewport === "mobile" ? "segmented-active" : "quiet"}
-            onClick={() => setViewport("mobile")}
-          >
-            Mobile
-          </button>
+        <div className="row">
+          <div className="segmented" role="group" aria-label="Email client simulation">
+            <button
+              type="button"
+              className={clientMode === "modern" ? "segmented-active" : "quiet"}
+              onClick={() => setClientMode("modern")}
+            >
+              Modern
+            </button>
+            <button
+              type="button"
+              className={clientMode === "outlook" ? "segmented-active" : "quiet"}
+              onClick={() => setClientMode("outlook")}
+            >
+              Outlook-safe
+            </button>
+          </div>
+          <div className="segmented" role="group" aria-label="Preview width">
+            <button
+              type="button"
+              className={viewport === "desktop" ? "segmented-active" : "quiet"}
+              onClick={() => setViewport("desktop")}
+            >
+              Desktop
+            </button>
+            <button
+              type="button"
+              className={viewport === "mobile" ? "segmented-active" : "quiet"}
+              onClick={() => setViewport("mobile")}
+            >
+              Mobile
+            </button>
+          </div>
         </div>
       </div>
       {mediaError && (

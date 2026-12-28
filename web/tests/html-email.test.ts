@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { requestSchema, resolvePreview, validateMessage, type Lead } from "../lib/preview";
-import { analyzeHtmlCompatibility, buildInlineImgTag, inlineCidUrl, simulateOutlookHtml, validateHtmlEmail } from "../lib/html-email";
+import { analyzeHtmlCompatibility, buildInlineImgTag, extractBase64Images, inlineCidUrl, simulateOutlookHtml, validateHtmlEmail } from "../lib/html-email";
 
 const lead: Lead = {
   close_lead_id: "lead_A",
@@ -130,4 +130,48 @@ test("gradient warning distinguishes missing fallbacks and Outlook simulation st
   assert.match(simulated, /background-color:#163832/i);
   assert.match(simulated, /color:\s*gold/i);
   assert.match(simulated, new RegExp(`cid:media-${gifId}`, "i"));
+});
+
+test("supports HTML bodies up to 1 MB and extracts/deduplicates base64 images to CID references", () => {
+  const largeHtml = `<p>${"a".repeat(600_000)}</p>`;
+  assert.equal(
+    requestSchema.safeParse({
+      requestId: randomUUID(),
+      leadIds: ["lead_A"],
+      subject: "Large HTML",
+      body: largeHtml,
+      isHtml: true,
+    }).success,
+    true,
+  );
+  assert.equal(
+    requestSchema.safeParse({
+      requestId: randomUUID(),
+      leadIds: ["lead_A"],
+      subject: "Too Large HTML",
+      body: `<p>${"a".repeat(1_000_050)}</p>`,
+      isHtml: true,
+    }).success,
+    false,
+  );
+
+  const gifB64 = Buffer.from("GIF89a").toString("base64");
+  const jpgB64 = Buffer.from([0xff, 0xd8, 0xff]).toString("base64");
+  const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+  let nextIdx = 0;
+  const source =
+    `<img src="data:image/gif;base64,${gifB64}">` +
+    `<img src="data:image/gif;base64,${gifB64}">` +
+    `<div style="background-image:url('data:image/jpg;base64,${jpgB64}')"></div>`;
+  const { html, images } = extractBase64Images(source, () => ids[nextIdx++], ["embedded-1.gif"]);
+  assert.equal(images.length, 2);
+  assert.equal(images[0].name, "embedded-2.gif");
+  assert.equal(images[0].contentType, "image/gif");
+  assert.equal(Buffer.from(images[0].bytes).toString("ascii"), "GIF89a");
+  assert.equal(images[1].name, "embedded-3.jpg");
+  assert.equal(images[1].contentType, "image/jpeg");
+  // Both duplicate GIF occurrences point to the same CID.
+  assert.equal(html.match(/cid:media-11111111-1111-4111-8111-111111111111/g)?.length, 2);
+  assert.equal(html.match(/cid:media-22222222-2222-4222-8222-222222222222/g)?.length, 1);
+  assert.doesNotMatch(html, /data:image\//i);
 });

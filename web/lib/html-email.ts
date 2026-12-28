@@ -1,5 +1,6 @@
 export const MAX_PLAIN_BODY_LENGTH = 100_000;
-export const MAX_HTML_BODY_LENGTH = 200_000;
+export const MAX_HTML_BODY_LENGTH = 1_000_000;
+export const MAX_HTML_IMPORT_BYTES = 25_000_000;
 
 export const INLINE_MEDIA_TYPES = new Set([
   "image/gif",
@@ -341,4 +342,77 @@ export function mediaFormatBadge(contentType: string, name: string) {
   if (type === "image/jpeg") return { label: "JPEG · Universal", tone: "draft" as const };
   if (type === "image/webp") return { label: "WebP · Modern clients", tone: "draft" as const };
   return { label: "Image", tone: "inactive" as const };
+}
+
+export type ExtractedInlineImage = {
+  id: string;
+  name: string;
+  contentType: string;
+  bytes: Uint8Array;
+};
+
+const DATA_IMAGE_PATTERN =
+  /data:image\/(gif|png|jpeg|jpg|webp|svg\+xml)(?:;[a-z0-9.+-]+=[^;,"'\s)]+)*;base64,([A-Za-z0-9+/=\s]+)/gi;
+
+function mimeToExt(mime: string) {
+  if (mime === "image/gif") return "gif";
+  if (mime === "image/png") return "png";
+  if (mime === "image/jpeg") return "jpg";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/svg+xml") return "svg";
+  return "bin";
+}
+
+function decodeBase64ToBytes(encoded: string) {
+  const cleaned = encoded.replace(/\s+/g, "");
+  if (!cleaned) return null;
+  try {
+    const binary = atob(cleaned);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.length > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts embedded base64 data:image/... URIs from imported HTML, deduplicates
+ * identical payloads, and replaces them with cid:media-<uuid> references.
+ */
+export function extractBase64Images(
+  html: string,
+  createId: () => string = () => crypto.randomUUID(),
+  existingNames: Iterable<string> = [],
+): { html: string; images: ExtractedInlineImage[] } {
+  const usedNames = new Set([...existingNames].map(name => name.toLowerCase()));
+  const byPayload = new Map<string, ExtractedInlineImage>();
+  const images: ExtractedInlineImage[] = [];
+  let counter = 1;
+
+  const rewritten = html.replace(DATA_IMAGE_PATTERN, (match, subtype: string, encoded: string) => {
+    const normalizedSubtype = subtype.toLowerCase() === "jpg" ? "jpeg" : subtype.toLowerCase();
+    const contentType = `image/${normalizedSubtype}`;
+    const cleaned = encoded.replace(/\s+/g, "");
+    const cacheKey = `${contentType}:${cleaned}`;
+    let entry = byPayload.get(cacheKey);
+    if (!entry) {
+      const bytes = decodeBase64ToBytes(cleaned);
+      if (!bytes) return match;
+      const ext = mimeToExt(contentType);
+      let name = `embedded-${counter}.${ext}`;
+      while (usedNames.has(name.toLowerCase())) {
+        counter++;
+        name = `embedded-${counter}.${ext}`;
+      }
+      counter++;
+      usedNames.add(name.toLowerCase());
+      entry = { id: createId(), name, contentType, bytes };
+      byPayload.set(cacheKey, entry);
+      images.push(entry);
+    }
+    return inlineCidUrl(entry.id);
+  });
+
+  return { html: rewritten, images };
 }

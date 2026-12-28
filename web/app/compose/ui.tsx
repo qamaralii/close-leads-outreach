@@ -4,16 +4,19 @@ import { useRouter } from "next/navigation";
 import { prepare, editCampaign } from "../actions";
 import { pageRange, type ContactSort, type SortDirection } from "@/lib/contact-directory";
 import { DeliveryFields } from "../delivery-fields";
-import type { Attachment, Delivery } from "@/lib/delivery";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type Attachment, type Delivery } from "@/lib/delivery";
 import { SyncControls } from "./sync-controls";
 import { HtmlPreview } from "../html-preview";
 import { InlineMediaFields } from "../inline-media-fields";
 import {
   analyzeHtmlCompatibility,
   escapeHtml,
+  extractBase64Images,
   MAX_HTML_BODY_LENGTH,
+  MAX_HTML_IMPORT_BYTES,
   MAX_PLAIN_BODY_LENGTH,
 } from "@/lib/html-email";
+import { uploadAttachmentBlob } from "@/lib/upload-attachment";
 
 type Contact = {
   contact_key: string;
@@ -63,6 +66,7 @@ export function Composer({ draft }: { draft?: Draft }) {
     ),
   );
   const [q, setQ] = useState(""), [page, setPage] = useState(0), [count, setCount] = useState(0);
+  const [summary, setSummary] = useState<{ totalContacts: number; emailableContacts: number; totalCompanies: number } | null>(null);
   const [pageJump, setPageJump] = useState("1");
   const [sort, setSort] = useState<ContactSort>("name"), [direction, setDirection] = useState<SortDirection>("asc");
   const [loading, setLoading] = useState(true);
@@ -75,6 +79,8 @@ export function Composer({ draft }: { draft?: Draft }) {
   const [inlineAttachmentIds, setInlineAttachmentIds] = useState<string[]>(draft?.inlineAttachmentIds ?? []);
   const [inlineFiles, setInlineFiles] = useState<Attachment[]>([]);
   const [inlineBusy, setInlineBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importStatus, setImportStatus] = useState("");
   const [importError, setImportError] = useState("");
   const [delivery, setDelivery] = useState<Delivery>({ cc: draft?.cc ?? [], attachmentIds: draft?.attachmentIds ?? [] }), [deliveryBusy, setDeliveryBusy] = useState(false);
   const [requestId, setRequestId] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
@@ -93,6 +99,7 @@ export function Composer({ draft }: { draft?: Draft }) {
         const data = await response.json();
         if (!controller.signal.aborted) {
           setContacts(data.contacts); setCount(data.count);
+          if (data.summary) setSummary(data.summary);
           const maxPage = Math.max(0, Math.ceil(data.count / 25) - 1);
           if (page > maxPage) setPage(maxPage);
           setSelectedDetails(current => {
@@ -126,6 +133,7 @@ export function Composer({ draft }: { draft?: Draft }) {
     setIsHtml(nextHtml);
     setEditorTab("edit");
     setImportError("");
+    setImportStatus("");
     if (!nextHtml) setInlineAttachmentIds([]);
     edited();
   }
@@ -152,26 +160,72 @@ export function Composer({ draft }: { draft?: Draft }) {
   async function importSourceFile(file: File | undefined) {
     if (!file) return;
     setImportError("");
-    if (file.size > MAX_HTML_BODY_LENGTH) {
-      setImportError(`File exceeds ${MAX_HTML_BODY_LENGTH.toLocaleString()} characters. Upload large visuals via Embedded visuals instead.`);
-      return;
-    }
+    setImportStatus("");
     const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
     if (!["html", "htm", "svg"].includes(ext)) {
       setImportError("Import accepts .html, .htm, or .svg files.");
       return;
     }
+    if (ext === "svg" && file.size > MAX_HTML_BODY_LENGTH) {
+      setImportError(`Inline SVG exceeds ${MAX_HTML_BODY_LENGTH.toLocaleString()} characters. Upload large SVGs under Embedded visuals (CID) below.`);
+      return;
+    }
+    if (file.size > MAX_HTML_IMPORT_BYTES) {
+      setImportError("File exceeds the 25 MB import limit.");
+      return;
+    }
+    setImporting(true);
     try {
       const text = await file.text();
       if (!text.trim()) { setImportError("Imported file is empty."); return; }
       if (ext === "svg") {
         insertAtCursor(text.trim());
-      } else {
-        setBody(text);
-        edited();
+        setImportStatus(`Inserted ${file.name} into the HTML editor.`);
+        return;
       }
-    } catch {
-      setImportError("Could not read the selected file.");
+      const { html: extractedHtml, images } = extractBase64Images(
+        text,
+        () => crypto.randomUUID(),
+        inlineFiles.map(f => f.name),
+      );
+      if (extractedHtml.length > MAX_HTML_BODY_LENGTH) {
+        setImportError(`HTML markup still exceeds ${MAX_HTML_BODY_LENGTH.toLocaleString()} characters after extracting embedded images.`);
+        return;
+      }
+      if (images.length > 0) {
+        const existingInlineBytes = inlineFiles.reduce((sum, f) => sum + f.size_bytes, 0);
+        const extractedBytes = images.reduce((sum, img) => sum + img.bytes.byteLength, 0);
+        if (inlineAttachmentIds.length + delivery.attachmentIds.length + images.length > MAX_ATTACHMENTS) {
+          setImportError(`Found ${images.length} embedded images, which exceeds the 20-file limit per email.`);
+          return;
+        }
+        if (existingInlineBytes + extractedBytes > MAX_ATTACHMENT_BYTES) {
+          setImportError("Extracted embedded images exceed the 25 MB combined limit per email.");
+          return;
+        }
+        const uploadedIds: string[] = [];
+        for (let i = 0; i < images.length; i++) {
+          const img = images[i];
+          setImportStatus(`Extracting embedded visuals (${i + 1} of ${images.length})…`);
+          const uploaded = await uploadAttachmentBlob(img.id, img.name, img.contentType, img.bytes);
+          uploadedIds.push(uploaded.id);
+        }
+        setInlineAttachmentIds(current => [...current, ...uploadedIds]);
+        setBody(extractedHtml);
+        edited();
+        setImportStatus(
+          `Imported ${file.name} and moved ${uploadedIds.length} embedded ${uploadedIds.length === 1 ? "image" : "images"} to inline visuals (CID) for Outlook & Gmail compatibility.`,
+        );
+      } else {
+        setBody(extractedHtml);
+        edited();
+        setImportStatus(`Imported ${file.name}.`);
+      }
+    } catch (err) {
+      setImportStatus("");
+      setImportError(err instanceof Error ? err.message : "Could not import the selected file.");
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -215,7 +269,19 @@ export function Composer({ draft }: { draft?: Draft }) {
 
   return <div className="composer-grid">
     <section className="contact-panel" aria-labelledby="contacts-heading">
-      <div className="panel-heading"><div><h2 id="contacts-heading"><span className="step-number">1</span>Select contacts</h2><p>Choose who you’d like to reach.</p></div><span className="badge">Close directory</span></div>
+      <div className="panel-heading">
+        <div>
+          <h2 id="contacts-heading"><span className="step-number">1</span>Select contacts</h2>
+          <p>{summary ? `${summary.emailableContacts.toLocaleString()} with email · ${summary.totalCompanies.toLocaleString()} companies` : "Choose who you’d like to reach."}</p>
+        </div>
+        <span className="badge" aria-live="polite">
+          {summary
+            ? q.trim()
+              ? `${count.toLocaleString()} of ${summary.totalContacts.toLocaleString()} contacts`
+              : `${summary.totalContacts.toLocaleString()} contacts`
+            : "Close directory"}
+        </span>
+      </div>
       <SyncControls onCompleted={syncCompleted} />
       <div className="contact-tools">
         <label>Search contacts<input type="search" placeholder="Name, company, or email" value={q} onChange={e => { setQ(e.target.value); setPage(0); }} /></label>
@@ -301,12 +367,13 @@ export function Composer({ draft }: { draft?: Draft }) {
              <button type="button" className={editorTab === "edit" ? "segmented-active" : "quiet"} onClick={() => setEditorTab("edit")}>HTML code</button>
              <button type="button" className={editorTab === "preview" ? "segmented-active" : "quiet"} onClick={() => setEditorTab("preview")}>Live preview</button>
            </div>
-           <div className="row">
-             <input ref={importInputRef} type="file" accept=".html,.htm,.svg" className="visually-hidden" onChange={e => { void importSourceFile(e.target.files?.[0]); e.target.value = ""; }} />
-             <button type="button" className="secondary" disabled={pending} onClick={() => importInputRef.current?.click()}>Import .html / .svg</button>
-           </div>
-         </div>
-       )}
+            <div className="row">
+              <input ref={importInputRef} type="file" accept=".html,.htm,.svg" className="visually-hidden" onChange={e => { void importSourceFile(e.target.files?.[0]); e.target.value = ""; }} />
+              <button type="button" className="secondary" disabled={pending || importing} onClick={() => importInputRef.current?.click()}>{importing ? "Importing…" : "Import .html / .svg"}</button>
+            </div>
+          </div>
+        )}
+       {importStatus && <p className="notice" role="status">{importStatus}</p>}
        {importError && <p className="error" role="alert">{importError}</p>}
        {isHtml && editorTab === "preview" ? (
          <div className="composer-preview-wrap">
@@ -338,7 +405,7 @@ export function Composer({ draft }: { draft?: Draft }) {
        <div className="delivery-defaults"><h3>Campaign delivery defaults</h3><p className="field-help">Applied to every personalized email. You can override these for individual recipients on the review page.</p><DeliveryFields value={delivery} onChange={value => { setDelivery(value); edited(); }} disabled={pending} onBusy={setDeliveryBusy} />{delivery.cc.length > 0 && <p className="notice">Each CC address will receive a separate copy for every selected contact.</p>}</div>
       <div className="compose-footer"><p className="muted">{selected.length ? `${selected.length} contact${selected.length === 1 ? "" : "s"} selected for preview` : "Select contacts to create your preview."}</p>
         {draft && <p className="field-help">{switchingFormat ? "Switching between Plain text and HTML will reset customized recipient messages to the updated template." : "Customized messages are preserved for retained recipients with the same email address. Reset them on the review page to use the updated template."}</p>}
-         {error && <p className="error" role="alert">{error}</p>}<button disabled={pending || deliveryBusy || inlineBusy || !selected.length || !requestId || !subject.trim() || !body.trim()} onClick={save}>{pending ? "Saving preview…" : draft ? "Save changes & review →" : "Create saved preview →"}</button>{draft && <button className="secondary" disabled={pending || deliveryBusy || inlineBusy} onClick={() => router.push(`/campaigns/${draft.id}`)}>Cancel</button>}<small>This saves a draft. Sending requires your confirmation.</small>
+         {error && <p className="error" role="alert">{error}</p>}<button disabled={pending || deliveryBusy || inlineBusy || importing || !selected.length || !requestId || !subject.trim() || !body.trim()} onClick={save}>{pending ? "Saving preview…" : draft ? "Save changes & review →" : "Create saved preview →"}</button>{draft && <button className="secondary" disabled={pending || deliveryBusy || inlineBusy || importing} onClick={() => router.push(`/campaigns/${draft.id}`)}>Cancel</button>}<small>This saves a draft. Sending requires your confirmation.</small>
       </div>
     </section>
   </div>;

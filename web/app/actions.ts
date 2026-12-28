@@ -16,19 +16,21 @@ export async function prepare(input: unknown): Promise<{ error?: string; campaig
   if (!parsed.success) return { error: parsed.error.issues[0]?.message || "Invalid preview request. Select up to 1,000 contacts and check message length." };
   const request = parsed.data;
   // A replay returns the immutable saved preview before resolving changing contact data.
-  const { data: existing, error: lookupError } = await db.from("campaigns").select("id,app_request").eq("created_by", user.id).eq("request_id", request.requestId).maybeSingle();
-  if (lookupError) return { error: "Could not check existing previews. Retry with the same request." };
-  if (existing) {
-    const old = requestSchema.safeParse(existing.app_request);
+  const [existingRes, connectionRes] = await Promise.all([
+    db.from("campaigns").select("id,app_request").eq("created_by", user.id).eq("request_id", request.requestId).maybeSingle(),
+    db.from("outlook_connections").select("id,status,mailbox_email").eq("user_id", user.id).maybeSingle(),
+  ]);
+  if (existingRes.error) return { error: "Could not check existing previews. Retry with the same request." };
+  if (existingRes.data) {
+    const old = requestSchema.safeParse(existingRes.data.app_request);
     if (!old.success || JSON.stringify(old.data) !== JSON.stringify(request)) return { error: "Request ID conflicts with another preview. Start a new preview." };
-    return { campaignId: existing.id };
+    return { campaignId: existingRes.data.id };
   }
-  const { data: connection, error: connectionError } = await db.from("outlook_connections").select("id,status,mailbox_email").eq("user_id", user.id).single();
-  if (connectionError || connection?.status !== "active") return { error: "Connect Outlook from the dashboard before creating a preview." };
-  const resolved = await resolveRequest(request, db);
+  if (connectionRes.error || connectionRes.data?.status !== "active") return { error: "Connect Outlook from the dashboard before creating a preview." };
+  const resolved = await resolveRequest(request, db, user.id);
   if ("error" in resolved) return resolved;
   const { data: id, error } = await adminClient().rpc("prepare_app_preview", {
-    p_user_id: user.id, p_request_id: request.requestId, p_sender_connection_id: connection.id,
+    p_user_id: user.id, p_request_id: request.requestId, p_sender_connection_id: connectionRes.data.id,
     p_subject_template: request.subject, p_body_template: request.body,
     p_recipients: resolved.recipients, p_app_request: request, p_exclusions: resolved.excluded,
   });
@@ -37,42 +39,75 @@ export async function prepare(input: unknown): Promise<{ error?: string; campaig
   return { campaignId: id };
 }
 
-async function resolveRequest(request: z.infer<typeof requestSchema>, db: Awaited<ReturnType<typeof requireMember>>["db"]) {
+function chunk<T>(items: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let start = 0; start < items.length; start += size) result.push(items.slice(start, start + size));
+  return result;
+}
+
+async function resolveRequest(
+  request: z.infer<typeof requestSchema>,
+  db: Awaited<ReturnType<typeof requireMember>>["db"],
+  userId: string,
+) {
   const admin = adminClient();
-  const { user } = await requireMember();
-  try { await validateAttachments(user.id, request.attachmentIds, request.inlineAttachmentIds); }
-  catch (error) { return { error: error instanceof Error ? error.message : "Attachments unavailable." }; }
-  const leads: Lead[] = [];
-  const contactKeys = request.leadIds.filter(id => id.startsWith("ce_"));
-  const legacyLeadIds = request.leadIds.filter(id => id.startsWith("lead_"));
-  for (let start = 0; start < contactKeys.length; start += 50) {
-    const batch = contactKeys.slice(start, start + 50);
-    for (let offset = 0; ; ) {
-      const { data, error } = await db.from("close_contact_directory").select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,first_name,email").in("contact_key", batch).order("contact_key").range(offset, offset + 49);
-      if (error) return { error: "Contact lookup failed." };
-      if (!data.length) break;
-      leads.push(...data); offset += data.length;
-    }
+  const contactKeyBatches = chunk(request.leadIds.filter(id => id.startsWith("ce_")), 200);
+  const legacyLeadBatches = chunk(request.leadIds.filter(id => id.startsWith("lead_")), 200);
+
+  let leads: Lead[];
+  try {
+    const [, contactResults, legacyResults] = await Promise.all([
+      validateAttachments(userId, request.attachmentIds, request.inlineAttachmentIds),
+      Promise.all(
+        contactKeyBatches.map(async batch => {
+          const { data, error } = await db
+            .from("close_contact_directory")
+            .select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,first_name,email")
+            .in("contact_key", batch)
+            .order("contact_key")
+            .range(0, batch.length - 1);
+          if (error) throw Error("Contact lookup failed.");
+          return data as Lead[];
+        }),
+      ),
+      Promise.all(
+        legacyLeadBatches.map(async batch => {
+          const { data, error } = await db
+            .from("close_leads")
+            .select("close_lead_id,company_name,contact_name,first_name,email")
+            .in("close_lead_id", batch)
+            .order("close_lead_id")
+            .range(0, batch.length - 1);
+          if (error) throw Error("Contact lookup failed.");
+          return data as Lead[];
+        }),
+      ),
+    ]);
+    leads = [...contactResults.flat(), ...legacyResults.flat()];
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Contact lookup failed." };
   }
-  for (let start = 0; start < legacyLeadIds.length; start += 50) {
-    const batch = legacyLeadIds.slice(start, start + 50);
-    for (let offset = 0; ; ) {
-      const { data, error } = await db.from("close_leads").select("close_lead_id,company_name,contact_name,first_name,email").in("close_lead_id", batch).order("close_lead_id").range(offset, offset + 49);
-      if (error) return { error: "Contact lookup failed." };
-      if (!data.length) break;
-      leads.push(...data); offset += data.length;
-    }
-  }
+
   const emails = [...new Set([...leads.map(l => l.email?.trim().toLowerCase()).filter((s): s is string => !!s), ...request.cc])];
   const suppressed = new Set<string>();
-  for (let start = 0; start < emails.length; start += 50) {
-    for (let offset = 0; ; ) {
-      const { data, error } = await admin.from("email_suppressions").select("normalized_email").in("normalized_email", emails.slice(start, start + 50)).order("normalized_email").range(offset, offset + 49);
-      if (error) return { error: "Suppression check failed." };
-      if (!data.length) break;
-      data.forEach(r => suppressed.add(r.normalized_email)); offset += data.length;
-    }
+  try {
+    const suppressionResults = await Promise.all(
+      chunk(emails, 200).map(async batch => {
+        const { data, error } = await admin
+          .from("email_suppressions")
+          .select("normalized_email")
+          .in("normalized_email", batch)
+          .order("normalized_email")
+          .range(0, batch.length - 1);
+        if (error) throw Error("Suppression check failed.");
+        return data;
+      }),
+    );
+    for (const rows of suppressionResults) rows.forEach(r => suppressed.add(r.normalized_email));
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Suppression check failed." };
   }
+
   let resolved;
   if (request.cc.some(address => suppressed.has(address))) return { error: "A CC address is suppressed. Remove it before creating a preview." };
   try { resolved = resolvePreview(request, leads, suppressed); }
@@ -96,13 +131,17 @@ export async function editCampaign(input: unknown, previewInput: unknown): Promi
     return { error: "Edit ID conflict. Refresh before saving." };
   }
   if (campaign.revision !== parsed.data.revision) return { error: "This draft changed in another tab. Refresh before editing." };
-  const resolved = await resolveRequest(request.data, db);
+  const [resolved, customRowsRes] = await Promise.all([
+    resolveRequest(request.data, db, user.id),
+    campaign.is_html && request.data.isHtml
+      ? db.from("campaign_recipients").select("close_lead_id,recipient_email,rendered_body").eq("campaign_id", parsed.data.campaignId).eq("customized", true)
+      : Promise.resolve({ data: null }),
+  ]);
   if ("error" in resolved) return resolved;
   if (campaign.is_html && request.data.isHtml) {
-    const { data: customRows } = await db.from("campaign_recipients").select("close_lead_id,recipient_email,rendered_body").eq("campaign_id", parsed.data.campaignId).eq("customized", true);
     const retained = new Set(resolved.recipients.map(r => `${r.close_lead_id}:${r.recipient_email.trim().toLowerCase()}`));
     const allowedInline = new Set(request.data.inlineAttachmentIds.map(id => id.toLowerCase()));
-    for (const row of customRows ?? []) {
+    for (const row of customRowsRes.data ?? []) {
       if (!retained.has(`${row.close_lead_id}:${row.recipient_email.trim().toLowerCase()}`)) continue;
       if (extractReferencedInlineIds(row.rendered_body).some(id => !allowedInline.has(id))) {
         return { error: "A customized recipient message still references an inline visual you removed. Keep that visual or reset the customized message first." };

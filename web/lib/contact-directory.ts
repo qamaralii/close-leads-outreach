@@ -3,6 +3,20 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const contactSortColumns = { name: "name_sort", company: "company_sort", created: "close_created_at" } as const;
 export type ContactSort = keyof typeof contactSortColumns;
 export type SortDirection = "asc" | "desc";
+export type ContactRow = {
+  contact_key: string;
+  close_lead_id: string;
+  close_contact_id: string | null;
+  contact_name: string | null;
+  contact_title: string | null;
+  company_name: string | null;
+  email: string | null;
+  email_type: string | null;
+  is_primary_contact: boolean;
+  close_created_at: string | null;
+};
+export type DirectorySummary = { totalContacts: number; emailableContacts: number; totalCompanies: number };
+export type InitialDirectory = { contacts: ContactRow[]; count: number; summary: DirectorySummary | null };
 
 export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParams) {
   const raw = Number(params.get("page") ?? 0);
@@ -15,6 +29,39 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
   let query = db.from("close_contact_directory").select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,contact_title,email,email_type,is_primary_contact,close_created_at", { count: "exact" });
   if (search) query = query.or(`company_name.ilike.%${search}%,contact_name.ilike.%${search}%,email.ilike.%${search}%`);
   return query.order(column, { ascending, nullsFirst: false }).order("contact_key", { ascending: true }).range(page * 25, page * 25 + 24);
+}
+
+export async function loadContactDirectory(
+  db: SupabaseClient,
+  params: URLSearchParams,
+  includeSummary = true,
+): Promise<{ data: ContactRow[] | null; count: number; summary: DirectorySummary | null; error: unknown }> {
+  const [directory, totalContacts, emailableContacts, totalCompanies] = await Promise.all([
+    contactDirectoryQuery(db, params),
+    includeSummary
+      ? db.from("close_contact_directory").select("contact_key", { count: "exact", head: true })
+      : Promise.resolve({ count: null, error: null }),
+    includeSummary
+      ? db.from("close_contact_directory").select("contact_key", { count: "exact", head: true }).not("email", "is", null).neq("email", "")
+      : Promise.resolve({ count: null, error: null }),
+    includeSummary
+      ? db.from("close_leads").select("close_lead_id", { count: "exact", head: true })
+      : Promise.resolve({ count: null, error: null }),
+  ]);
+  const summary =
+    includeSummary && !totalContacts.error && !emailableContacts.error && !totalCompanies.error
+      ? {
+          totalContacts: totalContacts.count ?? 0,
+          emailableContacts: emailableContacts.count ?? 0,
+          totalCompanies: totalCompanies.count ?? 0,
+        }
+      : null;
+  return {
+    data: (directory.data as ContactRow[] | null) ?? null,
+    count: directory.count ?? 0,
+    summary,
+    error: directory.error,
+  };
 }
 
 export function pageRange(currentPage: number, totalPages: number): (number | "ellipsis")[] {

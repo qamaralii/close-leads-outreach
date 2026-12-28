@@ -5,7 +5,7 @@ import { confirm, scheduleCampaign } from "../../actions";
 import { useReview } from "./message";
 import { ScheduleFields, completeSchedule, type ScheduleInput } from "./schedule-fields";
 import { scheduleLocalTime } from "@/lib/scheduling";
-export function Controls({ id, revision, draft, blocked = false, scheduled = false, scheduledAt, timezone, locked = false }: { id: string; revision: number; draft: boolean; blocked?: boolean; scheduled?: boolean; scheduledAt?: string | null; timezone?: string | null; locked?: boolean }) {
+export function Controls({ id, revision, draft, blocked = false, scheduled = false, scheduledAt, timezone, locked = false, polling = true }: { id: string; revision: number; draft: boolean; blocked?: boolean; scheduled?: boolean; scheduledAt?: string | null; timezone?: string | null; locked?: boolean; polling?: boolean }) {
   const router = useRouter();
   const deliveryId = useId();
   const [error, action, pending] = useActionState(confirm, "");
@@ -18,9 +18,9 @@ export function Controls({ id, revision, draft, blocked = false, scheduled = fal
   function changed(value: ScheduleInput) { setSchedule(value); setReviewed(false); setOperationId(crypto.randomUUID()); }
   useEffect(() => { setReviewed(false); }, [revision, editing]);
   useEffect(() => { if (error) setReviewed(false); }, [error]);
-  useEffect(() => { if (!draft) { const timer = setInterval(() => router.refresh(), 10000); return () => clearInterval(timer); } }, [draft, router]);
+  useEffect(() => { if (!draft && polling) { const timer = setInterval(() => router.refresh(), 10000); return () => clearInterval(timer); } }, [draft, polling, router]);
   if (scheduled && scheduledAt && timezone) return <ScheduleManagement id={id} revision={revision} blocked={blocked} locked={locked} scheduledAt={scheduledAt} schedule={schedule} changed={changed} operationId={operationId} />;
-  if (!draft) return <p>Results refresh every 10 seconds. Microsoft acceptance is shown as submitted; it is not a delivery receipt.</p>;
+  if (!draft) return <p>{polling ? "Results refresh every 10 seconds. " : ""}Microsoft acceptance is shown as submitted; it is not a delivery receipt.</p>;
   if (blocked) return <p>Confirmation is unavailable. Check the reviewed sender and attachment availability above.</p>;
   return <form className="review-confirmation" action={action}><input type="hidden" name="campaignId" value={id} /><input type="hidden" name="revision" value={revision} /><input type="hidden" name="operationId" value={operationId} /><label htmlFor={deliveryId}>Delivery</label><select id={deliveryId} name="sendMode" value={sendMode} disabled={pending || !!editing} onChange={e => { setSendMode(e.target.value); setReviewed(false); setOperationId(crypto.randomUUID()); }}><option value="now">Send now</option><option value="scheduled">Schedule for later</option></select>{sendMode === "scheduled" && <ScheduleFields value={schedule} onChange={changed} disabled={pending || !!editing} />}<label><input type="checkbox" name="reviewed" value="yes" checked={reviewed} onChange={e => setReviewed(e.target.checked)} disabled={pending || !!editing} required /> I reviewed the saved recipients, sender, messages, CC addresses, and attachments{sendMode === "scheduled" ? ", including the scheduled send time" : ""} and confirm {sendMode === "scheduled" ? "this schedule" : "sending"}.</label>{editing && <p className="field-help">Save or cancel your message or delivery edit before confirming.</p>}<p className="error" role="alert">{error}</p><button disabled={pending || !!editing || !reviewed || !operationId}>{pending ? "Confirming…" : sendMode === "scheduled" ? "Confirm schedule" : "Confirm & send"}</button></form>;
 }

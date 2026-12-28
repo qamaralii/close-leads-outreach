@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { prepare, editCampaign } from "../actions";
-import { pageRange, type ContactSort, type SortDirection } from "@/lib/contact-directory";
+import { pageRange, type ContactRow, type ContactSort, type InitialDirectory, type SortDirection } from "@/lib/contact-directory";
+import type { SyncJob } from "@/lib/lead-sync";
 import { DeliveryFields } from "../delivery-fields";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type Attachment, type Delivery } from "@/lib/delivery";
 import { SyncControls } from "./sync-controls";
@@ -18,18 +19,7 @@ import {
 } from "@/lib/html-email";
 import { uploadAttachmentBlob } from "@/lib/upload-attachment";
 
-type Contact = {
-  contact_key: string;
-  close_lead_id: string;
-  close_contact_id: string | null;
-  contact_name: string | null;
-  contact_title: string | null;
-  company_name: string | null;
-  email: string | null;
-  email_type: string | null;
-  is_primary_contact: boolean;
-  close_created_at: string | null;
-};
+type Contact = ContactRow;
 type Draft = {
   id: string;
   revision: number;
@@ -51,9 +41,18 @@ function formatSelectedLabel(name: string | null | undefined, email: string | nu
   return cleanName || cleanEmail || fallback;
 }
 
-export function Composer({ draft }: { draft?: Draft }) {
+export function Composer({
+  draft,
+  initialDirectory,
+  initialSync,
+}: {
+  draft?: Draft;
+  initialDirectory?: InitialDirectory;
+  initialSync?: { job: SyncJob | null; lastSuccess: SyncJob | null };
+}) {
   const router = useRouter();
-  const [contacts, setContacts] = useState<Contact[]>([]), [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
+  const [contacts, setContacts] = useState<Contact[]>(initialDirectory?.contacts ?? []);
+  const [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
   const [selectedDetails, setSelectedDetails] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       (draft?.savedContacts ?? []).flatMap(c => {
@@ -65,13 +64,15 @@ export function Composer({ draft }: { draft?: Draft }) {
       }),
     ),
   );
-  const [q, setQ] = useState(""), [page, setPage] = useState(0), [count, setCount] = useState(0);
-  const [summary, setSummary] = useState<{ totalContacts: number; emailableContacts: number; totalCompanies: number } | null>(null);
+  const [q, setQ] = useState(""), [page, setPage] = useState(0), [count, setCount] = useState(initialDirectory?.count ?? 0);
+  const [summary, setSummary] = useState(initialDirectory?.summary ?? null);
   const [pageJump, setPageJump] = useState("1");
   const [sort, setSort] = useState<ContactSort>("name"), [direction, setDirection] = useState<SortDirection>("asc");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialDirectory);
   const [contactError, setContactError] = useState("");
   const [retry, setRetry] = useState(0);
+  const skipInitialFetch = useRef(Boolean(initialDirectory));
+  const lastSearch = useRef("");
   const syncCompleted = useCallback(() => setRetry(value => value + 1), []);
   const [subject, setSubject] = useState(draft?.subject ?? "Hello {{company}}"), [body, setBody] = useState(draft?.body ?? "Hi {{first_name}},\n\n");
   const [isHtml, setIsHtml] = useState(Boolean(draft?.isHtml));
@@ -89,11 +90,18 @@ export function Composer({ draft }: { draft?: Draft }) {
 
   useEffect(() => { setRequestId(crypto.randomUUID()); }, []);
   useEffect(() => {
+    if (skipInitialFetch.current) {
+      skipInitialFetch.current = false;
+      return;
+    }
+    const searchChanged = lastSearch.current !== q;
+    lastSearch.current = q;
     const controller = new AbortController();
-    setLoading(true); setContacts([]); setContactError("");
-    const timer = setTimeout(async () => {
+    setLoading(true); setContactError("");
+    const needSummary = !summary || retry > 0;
+    const run = async () => {
       try {
-        const params = new URLSearchParams({ q, page: String(page), sort, direction });
+        const params = new URLSearchParams({ q, page: String(page), sort, direction, summary: needSummary ? "1" : "0" });
         const response = await fetch(`/api/contacts?${params}`, { signal: controller.signal });
         if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) throw Error();
         const data = await response.json();
@@ -113,8 +121,11 @@ export function Composer({ draft }: { draft?: Draft }) {
         }
       } catch { if (!controller.signal.aborted) setContactError("Could not load contacts. Try again or sign in again."); }
       finally { if (!controller.signal.aborted) setLoading(false); }
-    }, 250);
-    return () => { clearTimeout(timer); controller.abort(); };
+    };
+    const timer = searchChanged ? setTimeout(() => { void run(); }, 250) : null;
+    if (!timer) void run();
+    return () => { if (timer) clearTimeout(timer); controller.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, page, sort, direction, retry]);
 
   useEffect(() => { setPageJump(String(page + 1)); }, [page]);
@@ -261,7 +272,7 @@ export function Composer({ draft }: { draft?: Draft }) {
         inlineAttachmentIds: isHtml ? inlineAttachmentIds : [],
       };
       const result = draft ? await editCampaign({ campaignId: draft.id, revision: draft.revision, editId: requestId }, input) : await prepare(input);
-      if (result.campaignId) { router.push(`/campaigns/${result.campaignId}`); router.refresh(); }
+      if (result.campaignId) router.push(`/campaigns/${result.campaignId}`);
       else setError(result.error ?? "Preview failed.");
     } catch { setError("Response lost. Retry unchanged input to reuse the same request ID."); }
     finally { setPending(false); }
@@ -282,7 +293,7 @@ export function Composer({ draft }: { draft?: Draft }) {
             : "Close directory"}
         </span>
       </div>
-      <SyncControls onCompleted={syncCompleted} />
+      <SyncControls onCompleted={syncCompleted} initialSync={initialSync} />
       <div className="contact-tools">
         <label>Search contacts<input type="search" placeholder="Name, company, or email" value={q} onChange={e => { setQ(e.target.value); setPage(0); }} /></label>
         <label>Sort by<select value={sort} onChange={e => { const next = e.target.value as ContactSort; setSort(next); setDirection(next === "created" ? "desc" : "asc"); setPage(0); }}><option value="name">Name</option><option value="company">Company</option><option value="created">Created in Close</option></select></label>

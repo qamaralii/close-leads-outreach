@@ -16,3 +16,34 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
   if (search) query = query.or(`company_name.ilike.%${search}%,contact_name.ilike.%${search}%,email.ilike.%${search}%`);
   return query.order(column, { ascending, nullsFirst: false }).order("close_lead_id", { ascending: true }).range(page * 25, page * 25 + 24);
 }
+
+export function pageRange(currentPage: number, totalPages: number): (number | "ellipsis")[] {
+  const total = Math.max(1, Math.floor(totalPages));
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i);
+  const current = Math.max(0, Math.min(total - 1, Math.floor(currentPage)));
+  const picks = new Set<number>([0, total - 1, current]);
+  if (current > 0) picks.add(current - 1);
+  if (current < total - 1) picks.add(current + 1);
+  if (current <= 2) {
+    picks.add(1);
+    picks.add(2);
+    picks.add(3);
+  }
+  if (current >= total - 3) {
+    picks.add(total - 4);
+    picks.add(total - 3);
+    picks.add(total - 2);
+  }
+  const sorted = [...picks].sort((a, b) => a - b);
+  const result: (number | "ellipsis")[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const value = sorted[i];
+    if (i > 0) {
+      const gap = value - sorted[i - 1];
+      if (gap === 2) result.push(sorted[i - 1] + 1);
+      else if (gap > 2) result.push("ellipsis");
+    }
+    result.push(value);
+  }
+  return result;
+}

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { prepare, editCampaign } from "../actions";
-import type { ContactSort, SortDirection } from "@/lib/contact-directory";
+import { pageRange, type ContactSort, type SortDirection } from "@/lib/contact-directory";
 import { DeliveryFields } from "../delivery-fields";
 import type { Attachment, Delivery } from "@/lib/delivery";
 import { SyncControls } from "./sync-controls";
@@ -11,7 +11,6 @@ import { InlineMediaFields } from "../inline-media-fields";
 import {
   analyzeHtmlCompatibility,
   escapeHtml,
-  HTML_SNIPPETS,
   MAX_HTML_BODY_LENGTH,
   MAX_PLAIN_BODY_LENGTH,
 } from "@/lib/html-email";
@@ -24,6 +23,7 @@ export function Composer({ draft }: { draft?: Draft }) {
   const [contacts, setContacts] = useState<Contact[]>([]), [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
   const [selectedDetails, setSelectedDetails] = useState<Record<string, string>>(() => Object.fromEntries((draft?.savedContacts ?? []).map(c => [c.close_lead_id, c.recipient_name || c.recipient_email])));
   const [q, setQ] = useState(""), [page, setPage] = useState(0), [count, setCount] = useState(0);
+  const [pageJump, setPageJump] = useState("1");
   const [sort, setSort] = useState<ContactSort>("name"), [direction, setDirection] = useState<SortDirection>("asc");
   const [loading, setLoading] = useState(true);
   const [contactError, setContactError] = useState("");
@@ -53,6 +53,8 @@ export function Composer({ draft }: { draft?: Draft }) {
         const data = await response.json();
         if (!controller.signal.aborted) {
           setContacts(data.contacts); setCount(data.count);
+          const maxPage = Math.max(0, Math.ceil(data.count / 25) - 1);
+          if (page > maxPage) setPage(maxPage);
           setSelectedDetails(current => {
             const next = { ...current };
             for (const contact of data.contacts as Contact[]) if (Object.hasOwn(next, contact.close_lead_id)) next[contact.close_lead_id] = contact.contact_name || contact.email || contact.close_lead_id;
@@ -65,6 +67,15 @@ export function Composer({ draft }: { draft?: Draft }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [q, page, sort, direction, retry]);
 
+  useEffect(() => { setPageJump(String(page + 1)); }, [page]);
+
+  const totalPages = Math.max(1, Math.ceil(count / 25));
+  const pages = useMemo(() => pageRange(page, totalPages), [page, totalPages]);
+
+  function goToPage(target: number) {
+    setPage(Math.max(0, Math.min(totalPages - 1, target)));
+  }
+
   function edited() { setRequestId(crypto.randomUUID()); }
 
   function switchMode(nextHtml: boolean) {
@@ -73,9 +84,6 @@ export function Composer({ draft }: { draft?: Draft }) {
     setEditorTab("edit");
     setImportError("");
     if (!nextHtml) setInlineAttachmentIds([]);
-    if (nextHtml && (!body.trim() || body.trim() === "Hi {{first_name}},")) {
-      setBody(HTML_SNIPPETS[0].html);
-    }
     edited();
   }
 
@@ -182,7 +190,58 @@ export function Composer({ draft }: { draft?: Draft }) {
           <td className="contact-date">{c.close_created_at ? <time dateTime={c.close_created_at} title={new Date(c.close_created_at).toISOString()}>{new Date(c.close_created_at).toLocaleDateString("en-GB", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" })}</time> : "—"}</td>
         </tr>)}</tbody></table>}
       </div>
-      <div className="pagination"><span>{loading ? "Updating contacts…" : contactError ? "Contacts unavailable" : `${count.toLocaleString()} contacts · Page ${page + 1} of ${Math.max(1, Math.ceil(count / 25))}`}</span><div className="pagination-actions"><button className="secondary" disabled={loading || page === 0} onClick={() => setPage(page - 1)}>Previous</button><button className="secondary" disabled={loading || !!contactError || (page + 1) * 25 >= count} onClick={() => setPage(page + 1)}>Next</button></div></div>
+      <div className="pagination">
+        <span>{loading ? "Updating contacts…" : contactError ? "Contacts unavailable" : `${count.toLocaleString()} contacts · Page ${page + 1} of ${totalPages}`}</span>
+        <div className="pagination-controls">
+          <nav className="pagination-pages" aria-label="Contact directory pages">
+            <button type="button" className="secondary" disabled={loading || page === 0} onClick={() => goToPage(page - 1)}>Previous</button>
+            {pages.map((entry, idx) =>
+              entry === "ellipsis" ? (
+                <span key={`e-${idx}`} className="page-ellipsis" aria-hidden="true">…</span>
+              ) : (
+                <button
+                  key={entry}
+                  type="button"
+                  className={entry === page ? "page-current" : "secondary"}
+                  aria-current={entry === page ? "page" : undefined}
+                  aria-label={`Page ${entry + 1}`}
+                  disabled={loading || !!contactError || entry === page}
+                  onClick={() => goToPage(entry)}
+                >
+                  {entry + 1}
+                </button>
+              ),
+            )}
+            <button type="button" className="secondary" disabled={loading || !!contactError || page + 1 >= totalPages} onClick={() => goToPage(page + 1)}>Next</button>
+          </nav>
+          {totalPages > 1 && (
+            <form
+              className="page-jump"
+              onSubmit={e => {
+                e.preventDefault();
+                const parsed = Number.parseInt(pageJump, 10);
+                if (Number.isFinite(parsed)) goToPage(parsed - 1);
+                else setPageJump(String(page + 1));
+              }}
+            >
+              <label>
+                <span>Go to</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={totalPages}
+                  inputMode="numeric"
+                  aria-label="Jump to page number"
+                  disabled={loading || !!contactError}
+                  value={pageJump}
+                  onChange={e => setPageJump(e.target.value)}
+                />
+              </label>
+              <button type="submit" className="secondary" disabled={loading || !!contactError}>Go</button>
+            </form>
+          )}
+        </div>
+      </div>
     </section>
     <section className="compose-panel" aria-labelledby="compose-heading">
       <div className="panel-heading">
@@ -203,16 +262,6 @@ export function Composer({ draft }: { draft?: Draft }) {
              <input ref={importInputRef} type="file" accept=".html,.htm,.svg" className="visually-hidden" onChange={e => { void importSourceFile(e.target.files?.[0]); e.target.value = ""; }} />
              <button type="button" className="secondary" disabled={pending} onClick={() => importInputRef.current?.click()}>Import .html / .svg</button>
            </div>
-         </div>
-       )}
-       {isHtml && editorTab === "edit" && (
-         <div className="snippet-bar">
-           <span className="field-help">Starter templates:</span>
-           {HTML_SNIPPETS.map(snippet => (
-             <button key={snippet.id} type="button" className="quiet" title={snippet.description} disabled={pending} onClick={() => { setBody(snippet.html); edited(); }}>
-               {snippet.label}
-             </button>
-           ))}
          </div>
        )}
        {importError && <p className="error" role="alert">{importError}</p>}

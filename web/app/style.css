@@ -164,9 +164,15 @@ tbody tr:hover { background: #fafbfe; }
 .contact-email { display: block; max-width: 250px; color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
 .contact-company { max-width: 170px; overflow-wrap: anywhere; }
 .contact-date { color: var(--muted); font-size: .75rem; white-space: nowrap; }
-.pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px; color: var(--muted); font-size: .78rem; }
-.pagination-actions { display: flex; gap: 7px; }
-.pagination button { min-height: 34px; padding: 6px 11px; font-size: .75rem; }
+.pagination { display: flex; flex-direction: column; gap: 10px; padding: 16px 24px; color: var(--muted); font-size: .78rem; }
+.pagination-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.pagination-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.pagination button { min-height: 34px; min-width: 34px; padding: 6px 10px; font-size: .75rem; }
+.pagination button.page-current { border-color: var(--blue); background: var(--blue); color: white; opacity: 1; }
+.page-ellipsis { padding: 0 4px; color: var(--muted); font-weight: 600; user-select: none; }
+.page-jump { display: flex; align-items: center; gap: 6px; }
+.page-jump label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: .75rem; font-weight: 600; }
+.page-jump input { width: 64px; margin: 0; padding: 6px 8px; min-height: 34px; font-size: .78rem; text-align: center; }
 .compose-panel { position: sticky; top: 20px; }
 .compose-panel textarea { min-height: 300px; }
 .compose-footer { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line-soft); }
@@ -261,7 +267,6 @@ tbody tr:hover { background: #fafbfe; }
 .segmented .segmented-active:hover { background: white; color: var(--ink); }
 .html-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin: 14px 0 8px; }
 .html-toolbar .secondary { min-height: 34px; padding: 6px 12px; font-size: .78rem; }
-.snippet-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
 .code-editor { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: .82rem; line-height: 1.55; tab-size: 2; }
 .composer-preview-wrap { margin: 12px 0; }
 .html-preview-shell { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); overflow: hidden; }
@@ -347,9 +352,9 @@ tbody tr:hover { background: #fafbfe; }
   .contact-tools label:first-child { grid-column: 1 / -1; }
   .selected-contacts { margin-right: 16px; margin-left: 16px; }
   .lead-sync-controls { margin-right: 16px; margin-left: 16px; }
-  .pagination { align-items: flex-start; flex-direction: column; padding: 14px 16px; }
-  .pagination-actions { width: 100%; }
-  .pagination-actions button { flex: 1; min-height: 40px; }
+  .pagination { padding: 14px 16px; }
+  .pagination-controls { align-items: flex-start; flex-direction: column; }
+  .pagination button { min-height: 36px; }
   .compose-panel textarea { min-height: 250px; }
   .campaign-summary { padding: 22px; }
   .campaign-facts { grid-template-columns: 1fr; }

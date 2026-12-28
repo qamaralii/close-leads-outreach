@@ -18,7 +18,7 @@ campaign lifecycle RPCs, and a separate sequential Python worker on Railway.
 - CC and attachments have campaign defaults with independent per-recipient overrides.
   Private uploads support up to 20 files and 25 MB of combined raw bytes per email.
 - Campaigns support **Plain text** or **HTML & visuals** mode with sandboxed live
-  previews, starter email templates, `.html`/`.svg` import, inline CID media uploads
+  and Outlook-safe previews, `.html`/`.svg` import, inline CID media uploads
   (animated GIF, PNG, JPEG, WebP, SVG), hosted `https://` image URLs, HTML-escaped
   personalization, and email-client compatibility warnings.
 - Active members can request a shared Close lead sync from the composer, with
@@ -184,8 +184,7 @@ email worker before enabling HTML mode in the web app. Legacy workers calling
 `begin_outreach_send` are blocked from dispatching HTML campaigns.
 
 In the composer, switch between **Plain text** and **HTML & visuals** mode:
-- Paste or edit raw HTML, load a local `.html`/`.svg` file, or start from built-in
-  table-based email templates.
+- Paste or edit raw HTML, or load a local `.html`/`.svg` file.
 - `{{first_name}}` and `{{company}}` are automatically HTML-escaped inside HTML bodies
   (subjects remain plain text). Nested CSS `@media` / `@keyframes` braces inside
   `<style>` blocks are supported.

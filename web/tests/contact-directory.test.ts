@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
-import { contactDirectoryQuery } from "../lib/contact-directory";
+import { contactDirectoryQuery, pageRange } from "../lib/contact-directory";
 
 test("contact API sends allowlisted server ordering, search and pagination to PostgREST", async () => {
   let requested: URL | undefined;
@@ -63,4 +63,14 @@ test("contact view sorts timestamp instants and retains underlying membership RL
     await db.exec("RESET ROLE; SET ROLE anon");
     await assert.rejects(db.query("SELECT * FROM public.close_contact_directory"), /permission denied/);
   } finally { await db.close(); }
+});
+
+test("pageRange renders full small lists and compact windowed jumps with ellipses", () => {
+  assert.deepEqual(pageRange(0, 1), [0]);
+  assert.deepEqual(pageRange(2, 5), [0, 1, 2, 3, 4]);
+  assert.deepEqual(pageRange(0, 35), [0, 1, 2, 3, "ellipsis", 34]);
+  assert.deepEqual(pageRange(3, 35), [0, 1, 2, 3, 4, "ellipsis", 34]);
+  assert.deepEqual(pageRange(10, 35), [0, "ellipsis", 9, 10, 11, "ellipsis", 34]);
+  assert.deepEqual(pageRange(34, 35), [0, "ellipsis", 31, 32, 33, 34]);
+  assert.deepEqual(pageRange(99, 10), [0, "ellipsis", 6, 7, 8, 9]);
 });

@@ -37,6 +37,48 @@ export type Lead = {
   email: string | null;
 };
 
+const GENERIC_EMAIL_PREFIXES = new Set([
+  "info", "sales", "support", "admin", "administrator", "hello", "hi", "contact", "help", "team",
+  "hr", "jobs", "careers", "billing", "accounts", "accounting", "finance", "marketing", "press",
+  "media", "office", "mail", "email", "noreply", "no-reply", "donotreply", "do-not-reply",
+  "notifications", "notification", "alerts", "alert", "automailer", "mailer", "newsletter", "news",
+  "service", "services", "customerservice", "feedback", "enquiries", "enquiry", "inquiries",
+  "inquiry", "legal", "privacy", "security", "compliance", "ops", "operations", "dev", "tech", "it",
+  "webmaster", "postmaster", "founder", "founders", "ceo", "cto", "cfo", "partners", "partnerships",
+  "investors", "investor", "relations", "events", "corporate", "corporatenetbanking", "netbanking",
+  "banking", "customercare", "care", "desk", "helpdesk", "connect", "welcome", "onboarding",
+  "growth", "success", "community", "general", "reception", "frontdesk", "orders", "order", "store",
+  "shop", "subscribe", "unsubscribe", "reply", "auto", "bot", "system", "daemon", "root", "test", "demo",
+]);
+
+const GENERIC_EMAIL_TOKENS = new Set([
+  "automailer", "noreply", "no-reply", "donotreply", "mailer", "notifications", "support", "billing",
+]);
+
+export function inferFirstNameFromEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim();
+  const at = trimmed.indexOf("@");
+  if (at <= 0) return null;
+  const local = trimmed.slice(0, at).split("+")[0] ?? "";
+  const tokens = local.split(/[._-]+/).filter(Boolean);
+  if (!tokens.length) return null;
+  const candidate = tokens[0].replace(/\d+$/, "");
+  if (candidate.length < 2 || candidate.length > 25 || !/^[A-Za-z]+$/.test(candidate)) return null;
+  const lower = candidate.toLowerCase();
+  if (GENERIC_EMAIL_PREFIXES.has(lower)) return null;
+  if (tokens.some(token => GENERIC_EMAIL_TOKENS.has(token.toLowerCase()))) return null;
+  return candidate[0].toUpperCase() + candidate.slice(1).toLowerCase();
+}
+
+export function resolveFirstName(lead: Pick<Lead, "first_name" | "contact_name" | "email">): string | null {
+  const direct = lead.first_name?.trim();
+  if (direct) return direct;
+  const fromContactName = lead.contact_name?.trim().split(/\s+/)[0];
+  if (fromContactName) return fromContactName;
+  return inferFirstNameFromEmail(lead.email);
+}
+
 export function validEmail(value: string | null): value is string {
   if (!value) return false;
   const email = value.trim();
@@ -96,7 +138,7 @@ export function resolvePreview(
     seen.add(email!.toLowerCase());
     function render(text: string, subject: boolean) {
       const result = text.replace(pattern, (_, key) => {
-        const value = key === "first_name" ? lead!.first_name : lead!.company_name;
+        const value = key === "first_name" ? resolveFirstName(lead!) : lead!.company_name;
         if (!value?.trim()) throw Error(`Missing ${key} for ${lead!.contact_name || email || id}. Edit your selection or template.`);
         const trimmed = value.trim();
         return !subject && isHtml ? escapeHtml(trimmed) : trimmed;

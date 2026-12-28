@@ -292,8 +292,8 @@ details.disclosure[open] > summary .disclosure-title::before { rotate: 90deg; }
 .pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--soft) 45%, var(--surface)); color: var(--muted); font-size: 13px; }
 .pagination-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .pagination-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.pagination button { min-height: 32px; min-width: 32px; padding: 0 9px; font-size: 13px; }
-.pagination button.page-current { border-color: var(--espresso); background: var(--espresso); color: #fffdf9; opacity: 1; }
+.pagination button, .pagination .button { min-height: 32px; min-width: 32px; padding: 0 9px; font-size: 13px; }
+.pagination button.page-current, .pagination .button.page-current { border-color: var(--espresso); background: var(--espresso); color: #fffdf9; opacity: 1; }
 .page-ellipsis { padding: 0 4px; color: var(--faint); font-weight: 600; user-select: none; }
 .page-jump { display: flex; align-items: center; gap: 6px; }
 .page-jump label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }

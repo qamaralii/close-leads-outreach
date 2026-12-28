@@ -1,26 +1,51 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { requireMember } from "@/lib/auth";
+import { pageRange } from "@/lib/contact-directory";
 import { AppShell } from "./shell";
 import { Icon } from "./icons";
 import { formatSchedule } from "@/lib/scheduling";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page() {
-  const { user, db } = await requireMember();
-  const [{ data: campaigns, error }, { data: connection }] = await Promise.all([
+const PAGE_SIZE = 15;
+
+export default async function Page({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
+  const [{ user, db }, query] = await Promise.all([requireMember(), searchParams]);
+  const raw = Number(query.page ?? 1);
+  const pageNum = Number.isSafeInteger(raw) && raw >= 1 ? Math.min(raw, 10000) : 1;
+  const pageIndex = pageNum - 1;
+
+  const [campaignsRes, draftsRes, activeRes, connectionRes] = await Promise.all([
     db
       .from("campaigns")
-      .select("id,request_id,status,is_html,subject_template,expected_recipient_count,created_at,scheduled_at,timezone")
+      .select("id,request_id,status,is_html,subject_template,expected_recipient_count,created_at,scheduled_at,timezone", {
+        count: "exact",
+      })
       .eq("created_by", user.id)
       .order("created_at", { ascending: false })
-      .limit(100),
+      .range(pageIndex * PAGE_SIZE, pageIndex * PAGE_SIZE + PAGE_SIZE - 1),
+    db.from("campaigns").select("id", { count: "exact", head: true }).eq("created_by", user.id).eq("status", "draft"),
+    db
+      .from("campaigns")
+      .select("id", { count: "exact", head: true })
+      .eq("created_by", user.id)
+      .in("status", ["scheduled", "submitted"]),
     db.from("outlook_connections").select("mailbox_email,status").eq("user_id", user.id).maybeSingle(),
   ]);
 
-  const drafts = campaigns?.filter(c => c.status === "draft").length ?? 0;
-  const active = campaigns?.filter(c => c.status === "scheduled" || c.status === "submitted").length ?? 0;
+  const { data: campaigns, count, error } = campaignsRes;
+  const totalCampaigns = count ?? campaigns?.length ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalCampaigns / PAGE_SIZE));
+  if (pageNum > totalPages) redirect(totalPages > 1 ? `/?page=${totalPages}` : "/");
+
+  const drafts = draftsRes.count ?? 0;
+  const active = activeRes.count ?? 0;
+  const connection = connectionRes.data;
   const outlookActive = connection?.status === "active";
+  const pages = pageRange(pageIndex, totalPages);
+  const startRow = totalCampaigns === 0 ? 0 : pageIndex * PAGE_SIZE + 1;
+  const endRow = Math.min(totalCampaigns, pageIndex * PAGE_SIZE + (campaigns?.length ?? 0));
 
   return (
     <AppShell
@@ -46,8 +71,8 @@ export default async function Page() {
             <Icon name="send" />
           </span>
           <span className="kpi-label">Total campaigns</span>
-          <strong className="kpi-val">{campaigns?.length ?? 0}</strong>
-          <span className="kpi-sub">Latest 100</span>
+          <strong className="kpi-val">{totalCampaigns.toLocaleString()}</strong>
+          <span className="kpi-sub">All time</span>
         </div>
 
         <div className="kpi">
@@ -55,7 +80,7 @@ export default async function Page() {
             <Icon name="edit" />
           </span>
           <span className="kpi-label">Drafts to review</span>
-          <strong className="kpi-val">{drafts}</strong>
+          <strong className="kpi-val">{drafts.toLocaleString()}</strong>
           <span className="kpi-sub">{drafts > 0 ? "Waiting for confirmation" : "All caught up"}</span>
         </div>
 
@@ -64,7 +89,7 @@ export default async function Page() {
             <Icon name="circleCheck" />
           </span>
           <span className="kpi-label">Active sends</span>
-          <strong className="kpi-val">{active}</strong>
+          <strong className="kpi-val">{active.toLocaleString()}</strong>
           <span className="kpi-sub">Scheduled or submitted</span>
         </div>
 
@@ -89,6 +114,11 @@ export default async function Page() {
             <h2>Recent campaigns</h2>
             <p>Click any campaign to inspect personalized messages, manage schedules, or check outcomes.</p>
           </div>
+          {totalCampaigns > 0 && (
+            <span className="tag">
+              Showing {startRow.toLocaleString()}–{endRow.toLocaleString()} of {totalCampaigns.toLocaleString()}
+            </span>
+          )}
         </div>
         {error && (
           <p className="error" style={{ margin: "16px 22px" }}>
@@ -156,9 +186,57 @@ export default async function Page() {
             </Link>
           </div>
         )}
-        <div className="panel-footer">
-          Latest 100 campaigns. Submitted means accepted by Microsoft Graph; open a campaign for recipient-level status.
-        </div>
+        {totalPages > 1 ? (
+          <div className="pagination">
+            <span>
+              Page {pageNum} of {totalPages} · Submitted means accepted by Microsoft Graph
+            </span>
+            <nav className="pagination-pages" aria-label="Campaign pages">
+              {pageNum > 1 ? (
+                <Link className="button secondary" href={pageNum === 2 ? "/" : `/?page=${pageNum - 1}`}>
+                  Previous
+                </Link>
+              ) : (
+                <span className="button secondary disabled" aria-disabled="true">
+                  Previous
+                </span>
+              )}
+              {pages.map((entry, idx) =>
+                entry === "ellipsis" ? (
+                  <span key={`e-${idx}`} className="page-ellipsis" aria-hidden="true">
+                    …
+                  </span>
+                ) : entry === pageIndex ? (
+                  <span key={entry} className="button page-current" aria-current="page">
+                    {entry + 1}
+                  </span>
+                ) : (
+                  <Link
+                    key={entry}
+                    className="button secondary"
+                    href={entry === 0 ? "/" : `/?page=${entry + 1}`}
+                    aria-label={`Page ${entry + 1}`}
+                  >
+                    {entry + 1}
+                  </Link>
+                ),
+              )}
+              {pageNum < totalPages ? (
+                <Link className="button secondary" href={`/?page=${pageNum + 1}`}>
+                  Next
+                </Link>
+              ) : (
+                <span className="button secondary disabled" aria-disabled="true">
+                  Next
+                </span>
+              )}
+            </nav>
+          </div>
+        ) : (
+          <div className="panel-footer">
+            Submitted means accepted by Microsoft Graph; open a campaign for recipient-level status.
+          </div>
+        )}
       </section>
     </AppShell>
   );

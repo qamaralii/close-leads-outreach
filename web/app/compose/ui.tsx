@@ -20,6 +20,7 @@ import {
   MAX_PLAIN_BODY_LENGTH,
 } from "@/lib/html-email";
 import { uploadAttachmentBlob } from "@/lib/upload-attachment";
+import { inferFirstNameFromEmail } from "@/lib/preview";
 
 type Contact = ContactRow;
 type Draft = {
@@ -37,7 +38,7 @@ type Draft = {
 };
 
 function formatSelectedLabel(name: string | null | undefined, email: string | null | undefined, fallback: string) {
-  const cleanName = name?.trim();
+  const cleanName = name?.trim() || inferFirstNameFromEmail(email);
   const cleanEmail = email?.trim();
   if (cleanName && cleanEmail) return `${cleanName} (${cleanEmail})`;
   return cleanName || cleanEmail || fallback;
@@ -282,7 +283,10 @@ export function Composer({
     const firstSelected = contacts.find(
       c => selected.includes(c.contact_key || c.close_lead_id) || selected.includes(c.close_lead_id),
     );
-    const sampleFirst = firstSelected?.contact_name?.trim().split(/\s+/)[0] || "Alex";
+    const sampleFirst =
+      firstSelected?.contact_name?.trim().split(/\s+/)[0] ||
+      inferFirstNameFromEmail(firstSelected?.email) ||
+      "Alex";
     const sampleCompany = firstSelected?.company_name?.trim() || "Acme Corp";
     return body.replace(/(?<!\{)\{\{\s*(first_name|company)\s*\}\}(?!\})/g, (_, key: string) =>
       escapeHtml(key === "first_name" ? sampleFirst : sampleCompany),
@@ -548,6 +552,7 @@ export function Composer({
                         }
                         edited();
                       };
+                      const inferredName = !c.contact_name?.trim() ? inferFirstNameFromEmail(c.email) : null;
                       return (
                         <tr
                           key={rowKey}
@@ -564,7 +569,17 @@ export function Composer({
                             />
                           </td>
                           <td>
-                            <span className="contact-name">{c.contact_name || "Unnamed contact"}</span>
+                            <span className="contact-name">
+                              {c.contact_name?.trim() || inferredName || "Unnamed contact"}
+                              {inferredName && (
+                                <>
+                                  {" "}
+                                  <span className="email-type-tag" title="First name inferred from email address for personalization">
+                                    From email
+                                  </span>
+                                </>
+                              )}
+                            </span>
                             {c.contact_title && <small>{c.contact_title}</small>}
                           </td>
                           <td>

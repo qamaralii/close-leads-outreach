@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestSchema, resolvePreview, validEmail, type Lead } from "../lib/preview";
+import { inferFirstNameFromEmail, requestSchema, resolvePreview, validEmail, type Lead } from "../lib/preview";
 
 const input = { requestId: "ad5eb73e-9e53-4f97-9e41-bc4d59d61c01", leadIds: ["lead_A"], subject: "Hello {{company}}", body: "Hi {{first_name}},\n\nHow are you?" };
 const lead: Lead = { close_lead_id: "lead_A", company_name: "Example", contact_name: "Ada Smith", first_name: "Ada", email: "Ada@example.com" };
@@ -21,7 +21,26 @@ test("suppression and invalid email are excluded", () => {
   assert.deepEqual(result.excluded.map(r => r.reason), ["suppressed", "missing_or_invalid_email"]);
 });
 test("missing personalization blocks the whole preview", () => {
-  assert.throws(() => resolvePreview(input, [{ ...lead, first_name: null }], new Set()), /Missing first_name/);
+  assert.throws(
+    () => resolvePreview(input, [{ ...lead, first_name: null, contact_name: null, email: "info@example.com" }], new Set()),
+    /Missing first_name/,
+  );
+});
+test("first_name falls back from Close name to safe email-derived name while rejecting generic/automailer emails", () => {
+  assert.equal(inferFirstNameFromEmail("shreyas@merisis.in"), "Shreyas");
+  assert.equal(inferFirstNameFromEmail("joseph.knarikulam@nsrcel.iimb.ac.in"), "Joseph");
+  assert.equal(inferFirstNameFromEmail("rohit23+tag@example.com"), "Rohit");
+  assert.equal(inferFirstNameFromEmail("corporatenetbanking.automailer@hdfcbank.com"), null);
+  assert.equal(inferFirstNameFromEmail("info@company.com"), null);
+  assert.equal(inferFirstNameFromEmail("noreply@company.com"), null);
+  assert.equal(inferFirstNameFromEmail("a@company.com"), null);
+
+  const inferred = resolvePreview(
+    input,
+    [{ ...lead, first_name: null, contact_name: null, email: "anupam.joshi@nykaa.com" }],
+    new Set(),
+  );
+  assert.equal(inferred.recipients[0].rendered_body, "Hi Anupam,\n\nHow are you?");
 });
 test("subject injection and recursive placeholders are rejected", () => {
   assert.throws(() => resolvePreview(input, [{ ...lead, company_name: "Example\r\nBcc: someone" }], new Set()), /subject line breaks/);

@@ -81,3 +81,83 @@ test("multiple contact-email rows under the same Close lead resolve independentl
   assert.deepEqual(resolved.recipients.map(r => r.rendered_body), ["Hi Ada,\n\nHow are you?", "Hi Bob,\n\nHow are you?", "Hi Ada,\n\nHow are you?"]);
   assert.deepEqual(resolved.recipients.map(r => r.close_contact_id), ["cont_1", "cont_2", "cont_1"]);
 });
+
+test("expanded merge variables render accurately in plain text and HTML-escape safely in HTML mode", () => {
+  const richLead: Lead = {
+    close_lead_id: "lead_Rich",
+    company_name: "Acme & Co",
+    contact_name: "Ada Lovelace",
+    first_name: "Ada",
+    last_name: "Lovelace",
+    contact_title: "CTO & Co-Founder",
+    email: "ada@acme.example",
+    industry: "Software",
+    referral_source: "Stotio",
+    city: "Austin",
+    country: "US",
+  };
+  const plain = resolvePreview(
+    {
+      ...input,
+      leadIds: ["lead_Rich"],
+      subject: "{{full_name}} ({{title}}) at {{company}}",
+      body: "Hi {{first_name}} {{last_name}}, saw {{referral_source}} in {{city}}, {{country}} ({{industry}}).",
+    },
+    [richLead],
+    new Set(),
+  );
+  assert.equal(plain.recipients[0].rendered_subject, "Ada Lovelace (CTO & Co-Founder) at Acme & Co");
+  assert.equal(plain.recipients[0].rendered_body, "Hi Ada Lovelace, saw Stotio in Austin, US (Software).");
+
+  const html = resolvePreview(
+    {
+      ...input,
+      leadIds: ["lead_Rich"],
+      isHtml: true,
+      subject: "Hello {{company}}",
+      body: "<p>Hi {{full_name}}, {{title}} at {{company}}</p>",
+    },
+    [richLead],
+    new Set(),
+  );
+  assert.equal(html.recipients[0].rendered_body, "<p>Hi Ada Lovelace, CTO &amp; Co-Founder at Acme &amp; Co</p>");
+
+  assert.throws(
+    () => resolvePreview({ ...input, leadIds: ["lead_Rich"], body: "In {{city}}" }, [{ ...richLead, city: null }], new Set()),
+    /Missing city/,
+  );
+});
+
+test("Close is_unsubscribed contacts auto-exclude unless explicitly overridden in allowUnsubscribedIds (global suppressions remain non-overridable)", () => {
+  const keyA = "ce_" + "1".repeat(32);
+  const keyB = "ce_" + "2".repeat(32);
+  const rows: Lead[] = [
+    { contact_key: keyA, close_lead_id: "lead_A", company_name: "Acme", contact_name: "Ada Smith", first_name: "Ada", email: "ada@acme.com", is_unsubscribed: true },
+    { contact_key: keyB, close_lead_id: "lead_B", company_name: "Beta", contact_name: "Bob Jones", first_name: "Bob", email: "bob@beta.com", is_unsubscribed: false },
+  ];
+
+  // Auto-excluded by default
+  const autoExcluded = resolvePreview({ ...input, leadIds: [keyA, keyB] }, rows, new Set());
+  assert.deepEqual(autoExcluded.recipients.map(r => r.recipient_email), ["bob@beta.com"]);
+  assert.deepEqual(autoExcluded.excluded, [{ close_lead_id: "lead_A", reason: "close_unsubscribed" }]);
+
+  // Included when explicitly confirmed in allowUnsubscribedIds
+  const overridden = resolvePreview({ ...input, leadIds: [keyA, keyB], allowUnsubscribedIds: [keyA] }, rows, new Set());
+  assert.deepEqual(overridden.recipients.map(r => r.recipient_email), ["ada@acme.com", "bob@beta.com"]);
+  assert.deepEqual(overridden.excluded, []);
+
+  // Global email_suppressions cannot be bypassed by allowUnsubscribedIds
+  const globallySuppressed = resolvePreview(
+    { ...input, leadIds: [keyA, keyB], allowUnsubscribedIds: [keyA] },
+    rows,
+    new Set(["ada@acme.com"]),
+  );
+  assert.deepEqual(globallySuppressed.recipients.map(r => r.recipient_email), ["bob@beta.com"]);
+  assert.deepEqual(globallySuppressed.excluded, [{ close_lead_id: "lead_A", reason: "suppressed" }]);
+
+  // requestSchema accepts optional allowUnsubscribedIds and defaults cleanly for legacy drafts
+  const legacyParsed = requestSchema.parse(input);
+  assert.deepEqual(legacyParsed.allowUnsubscribedIds, []);
+  const overrideParsed = requestSchema.parse({ ...input, allowUnsubscribedIds: [keyA] });
+  assert.deepEqual(overrideParsed.allowUnsubscribedIds, [keyA]);
+});

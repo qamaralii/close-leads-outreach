@@ -92,6 +92,7 @@ export default async function Page({
   const reasonLabels: Record<string, string> = {
     missing_or_invalid_email: "Missing or invalid email",
     suppressed: "Previously suppressed",
+    close_unsubscribed: "Unsubscribed in Close",
     duplicate_email: "Duplicate email",
     missing_contact: "Contact no longer available",
     missing_placeholder_data: "Missing personalization data",

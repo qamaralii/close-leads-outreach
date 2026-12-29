@@ -276,6 +276,66 @@ class CloseSyncTests(unittest.TestCase):
         )
         self.assertEqual(db.rows["lead_Empty"]["contacts"], [])
 
+        # Test expanded lead metadata, opportunities, addresses, phones, LinkedIn, and unsubscribed extraction
+        rich = sync.map_lead_json(
+            {
+                "id": "lead_Rich",
+                "name": "Acme AI",
+                "url": "https://acme.example",
+                "html_url": "https://app.close.com/lead/lead_Rich/",
+                "description": "Enterprise prospect",
+                "status_label": "HOT",
+                "created_by_name": "Prinkan Pal",
+                "updated_by_name": "Meghana N",
+                "custom": {
+                    "Industry": "SaaS",
+                    "Referral Source": "Stotio",
+                    "Job_Function": "Information Technology",
+                    "Seniority_Level": "CXO",
+                },
+                "addresses": [{"country": "US", "city": "Austin", "state": "TX"}],
+                "opportunities": [
+                    {"status_type": "lost", "status_label": "Lost", "user_name": "Meghana N", "date_updated": "2026-02-01T00:00:00Z"},
+                    {"status_type": "active", "status_label": "First Discussion (10%)", "user_name": "Prinkan Pal", "date_updated": "2026-02-02T00:00:00Z"},
+                    {"status_type": "active", "status_label": "Proposal Sent (70%)", "user_name": "Meghana N", "date_updated": "2026-02-05T00:00:00Z"},
+                ],
+                "contacts": [
+                    {
+                        "id": "cont_1",
+                        "name": "Ada Lovelace",
+                        "title": "CTO",
+                        "date_created": "2026-02-01T10:00:00Z",
+                        "date_updated": "2026-02-04T10:00:00Z",
+                        "emails": [
+                            {"email": "ada@acme.example", "type": "office", "is_unsubscribed": False},
+                            {"email": "ADA@acme.example", "type": "office", "is_unsubscribed": True},
+                        ],
+                        "phones": [{"phone": "+15125550100", "phone_formatted": "+1 512-555-0100", "type": "office", "country": "US"}],
+                        "urls": [{"url": "https://www.linkedin.com/in/adalovelace", "type": "url"}],
+                    }
+                ],
+            },
+            "2026-11-20T10:00:00Z",
+        )
+        self.assertEqual(rich["created_by_name"], "Prinkan Pal")
+        self.assertEqual(rich["html_url"], "https://app.close.com/lead/lead_Rich/")
+        self.assertEqual(rich["referral_source"], "Stotio")
+        self.assertEqual(rich["job_function"], "Information Technology")
+        self.assertEqual(rich["seniority_level"], "CXO")
+        self.assertEqual((rich["country"], rich["city"], rich["state"]), ("US", "Austin", "TX"))
+        self.assertTrue(rich["has_opportunity"])
+        self.assertEqual(rich["opportunity_count"], 3)
+        self.assertEqual(rich["active_opportunity_stage"], "Proposal Sent (70%)")
+        self.assertEqual(rich["opportunity_stages"], ["First Discussion (10%)", "Lost", "Proposal Sent (70%)"])
+        self.assertEqual(rich["opportunity_status_types"], ["active", "lost"])
+        self.assertEqual(rich["owners"], ["Meghana N", "Prinkan Pal"])
+        c1 = rich["contacts"][0]
+        self.assertTrue(c1["is_unsubscribed"])
+        self.assertTrue(c1["has_phone"])
+        self.assertEqual(c1["primary_phone"], "+1 512-555-0100")
+        self.assertEqual(c1["linkedin_url"], "https://www.linkedin.com/in/adalovelace")
+        self.assertEqual(c1["contact_created_at"], "2026-02-01T10:00:00Z")
+
         # Test NDJSON format
         ndjson = "\n".join(json.dumps(item) for item in leads).encode("utf-8")
         db2, close2 = FakeDB(), FakeClose(ndjson)

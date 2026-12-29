@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
-import { contactDirectoryQuery, pageRange } from "../lib/contact-directory";
+import {
+  contactDirectoryQuery,
+  contactSelectionQuery,
+  countActiveFilters,
+  EMPTY_CONTACT_FILTERS,
+  pageRange,
+  parseContactFilters,
+  serializeContactFilters,
+} from "../lib/contact-directory";
 
 test("contact API sends allowlisted server ordering, search and pagination to PostgREST", async () => {
   let requested: URL | undefined;
@@ -76,4 +84,61 @@ test("pageRange renders full small lists and compact windowed jumps with ellipse
   assert.deepEqual(pageRange(10, 35), [0, "ellipsis", 9, 10, 11, "ellipsis", 34]);
   assert.deepEqual(pageRange(34, 35), [0, "ellipsis", 31, 32, 33, 34]);
   assert.deepEqual(pageRange(99, 10), [0, "ellipsis", 6, 7, 8, 9]);
+});
+
+test("composable Close filters serialize, parse, and translate to PostgREST directory & bulk selection queries", async () => {
+  let requested: URL | undefined;
+  const db = createClient("https://example.supabase.co", "test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async input => { requested = new URL(String(input)); return Response.json([], { headers: { "Content-Range": "*/0" } }); } },
+  });
+
+  const filters = {
+    ...EMPTY_CONTACT_FILTERS,
+    q: "Acme",
+    hasEmail: true,
+    primaryOnly: true,
+    hasPhone: true,
+    hideUnsubscribed: true,
+    hasOpportunity: "yes" as const,
+    title: "CTO",
+    leadStatus: ["HOT", "Qualified"],
+    opportunityStage: ["First Discussion (10%)", "Proposal Sent (70%)"],
+    opportunityStatus: ["active"],
+    owner: ["Prinkan Pal"],
+    referralSource: ["Stotio", "Meghana's Network"],
+    jobFunction: ["Information Technology"],
+    seniorityLevel: ["CXO"],
+    industry: ["Software"],
+    country: ["US", "IN"],
+  };
+
+  assert.equal(countActiveFilters(filters), 20);
+  assert.equal(countActiveFilters(filters, false), 19);
+
+  const params = serializeContactFilters(filters);
+  assert.deepEqual(parseContactFilters(params), filters);
+
+  await contactDirectoryQuery(db, params);
+  assert.equal(requested?.pathname, "/rest/v1/close_contact_directory");
+  assert.equal(requested?.searchParams.get("is_primary_contact"), "eq.true");
+  assert.equal(requested?.searchParams.get("has_phone"), "eq.true");
+  assert.equal(requested?.searchParams.get("is_unsubscribed"), "eq.false");
+  assert.equal(requested?.searchParams.get("has_opportunity"), "eq.true");
+  assert.equal(requested?.searchParams.get("contact_title"), "ilike.%CTO%");
+  assert.match(requested!.searchParams.get("lead_status")!, /^in\.\(/);
+  assert.match(requested!.searchParams.get("opportunity_stages")!, /^ov\.\{/);
+  assert.match(requested!.searchParams.get("opportunity_status_types")!, /^ov\.\{/);
+  assert.match(requested!.searchParams.get("owners")!, /^ov\.\{/);
+  assert.match(requested!.searchParams.get("referral_source")!, /^in\.\(/);
+  assert.match(requested!.searchParams.get("country")!, /^in\.\(/);
+  assert.match(requested!.searchParams.get("or")!, /contact_title\.ilike\.%Acme%/);
+
+  // Bulk selection enforces email non-null + is_unsubscribed=false even when caller didn't toggle them
+  const bareParams = serializeContactFilters({ ...EMPTY_CONTACT_FILTERS, leadStatus: ["HOT"] });
+  await contactSelectionQuery(db, bareParams);
+  assert.equal(requested?.searchParams.get("limit"), "1000");
+  assert.equal(requested?.searchParams.get("is_unsubscribed"), "eq.false");
+  assert.match(requested!.search, /email=not\.is\.null/);
+  assert.match(requested!.search, /lead_status=in\./);
 });

@@ -2,9 +2,27 @@ import { z } from "zod";
 import { ccSchema, attachmentIdsSchema, MAX_ATTACHMENTS } from "./delivery";
 import { escapeHtml, MAX_HTML_BODY_LENGTH, MAX_PLAIN_BODY_LENGTH, validateHtmlEmail } from "./html-email";
 
+export const MERGE_VARIABLES = [
+  { key: "first_name", label: "First name", sample: "Alex" },
+  { key: "last_name", label: "Last name", sample: "Morgan" },
+  { key: "full_name", label: "Full name", sample: "Alex Morgan" },
+  { key: "company", label: "Company", sample: "Acme Corp" },
+  { key: "title", label: "Title", sample: "VP Engineering" },
+  { key: "industry", label: "Industry", sample: "Software" },
+  { key: "referral_source", label: "Referral source", sample: "Stotio" },
+  { key: "city", label: "City", sample: "Austin" },
+  { key: "country", label: "Country", sample: "US" },
+] as const;
+
+export type MergeVariableKey = (typeof MERGE_VARIABLES)[number]["key"];
+
+const MERGE_PATTERN =
+  /(?<!\{)\{\{\s*(first_name|last_name|full_name|company|title|industry|referral_source|city|country)\s*\}\}(?!\})/g;
+
 export const requestSchema = z.object({
   requestId: z.uuid(),
   leadIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).min(1).max(1000),
+  allowUnsubscribedIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).max(1000).default([]),
   subject: z.string().min(1).max(998),
   body: z.string().min(1).max(MAX_HTML_BODY_LENGTH),
   isHtml: z.boolean().default(false),
@@ -34,7 +52,14 @@ export type Lead = {
   company_name: string | null;
   contact_name: string | null;
   first_name: string | null;
+  last_name?: string | null;
+  contact_title?: string | null;
   email: string | null;
+  is_unsubscribed?: boolean | null;
+  industry?: string | null;
+  referral_source?: string | null;
+  city?: string | null;
+  country?: string | null;
 };
 
 const GENERIC_EMAIL_PREFIXES = new Set([
@@ -79,6 +104,37 @@ export function resolveFirstName(lead: Pick<Lead, "first_name" | "contact_name" 
   return inferFirstNameFromEmail(lead.email);
 }
 
+export function resolveLastName(lead: Pick<Lead, "last_name" | "contact_name">): string | null {
+  const direct = lead.last_name?.trim();
+  if (direct) return direct;
+  const full = lead.contact_name?.trim();
+  if (!full) return null;
+  const parts = full.split(/\s+/);
+  return parts.length > 1 ? parts.slice(1).join(" ") : null;
+}
+
+export function resolveFullName(lead: Pick<Lead, "contact_name" | "first_name" | "last_name" | "email">): string | null {
+  const full = lead.contact_name?.trim();
+  if (full) return full;
+  const combined = [lead.first_name?.trim(), lead.last_name?.trim()].filter(Boolean).join(" ");
+  if (combined) return combined;
+  return resolveFirstName(lead);
+}
+
+function resolveMergeField(lead: Lead, key: MergeVariableKey): string | null | undefined {
+  switch (key) {
+    case "first_name": return resolveFirstName(lead);
+    case "last_name": return resolveLastName(lead);
+    case "full_name": return resolveFullName(lead);
+    case "company": return lead.company_name;
+    case "title": return lead.contact_title;
+    case "industry": return lead.industry;
+    case "referral_source": return lead.referral_source;
+    case "city": return lead.city;
+    case "country": return lead.country;
+  }
+}
+
 export function validEmail(value: string | null): value is string {
   if (!value) return false;
   const email = value.trim();
@@ -109,18 +165,24 @@ export function validateMessage(subject: string, body: string, isHtml = false, a
 }
 
 export function resolvePreview(
-  input: Pick<z.infer<typeof requestSchema>, "leadIds" | "subject" | "body" | "requestId"> & { isHtml?: boolean; inlineAttachmentIds?: string[] },
+  input: Pick<z.infer<typeof requestSchema>, "leadIds" | "subject" | "body" | "requestId"> & {
+    isHtml?: boolean;
+    inlineAttachmentIds?: string[];
+    allowUnsubscribedIds?: string[];
+  },
   leads: Lead[],
   suppressions: Set<string>,
 ) {
   const isHtml = Boolean(input.isHtml);
   const inlineAttachmentIds = input.inlineAttachmentIds ?? [];
+  const allowUnsubscribed = new Set(input.allowUnsubscribedIds ?? []);
   checkText(input.subject, true);
   if (isHtml) validateHtmlEmail(input.body, inlineAttachmentIds);
   else checkText(input.body, false);
-  const pattern = /(?<!\{)\{\{\s*(first_name|company)\s*\}\}(?!\})/g;
-  if (/\{\{|\}\}/.test(input.subject.replace(pattern, "")) || hasInvalidPlaceholders(input.body.replace(pattern, ""), isHtml)) {
-    throw Error("Supported placeholders: {{first_name}} and {{company}}.");
+  if (/\{\{|\}\}/.test(input.subject.replace(MERGE_PATTERN, "")) || hasInvalidPlaceholders(input.body.replace(MERGE_PATTERN, ""), isHtml)) {
+    throw Error(
+      `Supported placeholders: ${MERGE_VARIABLES.map(v => `{{${v.key}}}`).join(", ")}.`,
+    );
   }
   if (new Set(input.leadIds).size !== input.leadIds.length) throw Error("Duplicate lead selection.");
   const seen = new Set<string>();
@@ -133,12 +195,28 @@ export function resolvePreview(
       (id.startsWith("lead_") && row.close_lead_id === id),
     );
     const email = lead?.email?.trim() ?? null;
-    const reason = !lead ? "lead_not_found" : !validEmail(email) ? "missing_or_invalid_email" : suppressions.has(email.toLowerCase()) ? "suppressed" : seen.has(email.toLowerCase()) ? "duplicate_email" : null;
+    const unsubscribedBlocked = Boolean(
+      lead?.is_unsubscribed &&
+        !allowUnsubscribed.has(id) &&
+        !(lead.contact_key && allowUnsubscribed.has(lead.contact_key)) &&
+        !allowUnsubscribed.has(lead.close_lead_id),
+    );
+    const reason = !lead
+      ? "lead_not_found"
+      : !validEmail(email)
+        ? "missing_or_invalid_email"
+        : suppressions.has(email.toLowerCase())
+          ? "suppressed"
+          : unsubscribedBlocked
+            ? "close_unsubscribed"
+            : seen.has(email.toLowerCase())
+              ? "duplicate_email"
+              : null;
     if (reason) { excluded.push({ close_lead_id: lead?.close_lead_id ?? id, reason }); continue; }
     seen.add(email!.toLowerCase());
     function render(text: string, subject: boolean) {
-      const result = text.replace(pattern, (_, key) => {
-        const value = key === "first_name" ? resolveFirstName(lead!) : lead!.company_name;
+      const result = text.replace(MERGE_PATTERN, (_, key: MergeVariableKey) => {
+        const value = resolveMergeField(lead!, key);
         if (!value?.trim()) throw Error(`Missing ${key} for ${lead!.contact_name || email || id}. Edit your selection or template.`);
         const trimmed = value.trim();
         return !subject && isHtml ? escapeHtml(trimmed) : trimmed;

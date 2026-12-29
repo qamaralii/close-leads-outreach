@@ -62,7 +62,9 @@ async function resolveRequest(
         contactKeyBatches.map(async batch => {
           const { data, error } = await db
             .from("close_contact_directory")
-            .select("contact_key,close_lead_id,close_contact_id,company_name,contact_name,first_name,email")
+            .select(
+              "contact_key,close_lead_id,close_contact_id,company_name,contact_name,first_name,last_name,contact_title,email,is_unsubscribed,industry,referral_source,city,country",
+            )
             .in("contact_key", batch)
             .order("contact_key")
             .range(0, batch.length - 1);
@@ -74,7 +76,9 @@ async function resolveRequest(
         legacyLeadBatches.map(async batch => {
           const { data, error } = await db
             .from("close_leads")
-            .select("close_lead_id,company_name,contact_name,first_name,email")
+            .select(
+              "close_lead_id,company_name,contact_name,first_name,last_name,contact_title,email,industry,referral_source,city,country",
+            )
             .in("close_lead_id", batch)
             .order("close_lead_id")
             .range(0, batch.length - 1);

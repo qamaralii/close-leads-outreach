@@ -236,9 +236,44 @@ def map_lead_json(lead, synced_at):
     lead_id = _clean(lead.get("id"))
     company_name = _clean(lead.get("name")) or _clean(lead.get("lead_name")) or _clean(lead.get("display_name"))
     company_url = _clean(lead.get("url"))
+    html_url = _clean(lead.get("html_url"))
+    description = _clean(lead.get("description"))
     lead_status = _clean(lead.get("status_label"))
+    created_by_name = _clean(lead.get("created_by_name"))
+    updated_by_name = _clean(lead.get("updated_by_name"))
     custom = lead.get("custom") if isinstance(lead.get("custom"), dict) else {}
-    industry = _clean(lead.get("custom.Industry") if lead.get("custom.Industry") is not None else custom.get("Industry"))
+
+    def custom_value(field):
+        dotted = lead.get("custom." + field)
+        raw = dotted if dotted is not None else custom.get(field)
+        return _clean(raw)
+
+    industry = custom_value("Industry")
+    referral_source = custom_value("Referral Source")
+    job_function = custom_value("Job_Function")
+    seniority_level = custom_value("Seniority_Level")
+
+    raw_addresses = lead.get("addresses") if isinstance(lead.get("addresses"), list) else []
+    first_address = raw_addresses[0] if raw_addresses and isinstance(raw_addresses[0], dict) else {}
+    country = _clean(first_address.get("country"))
+    city = _clean(first_address.get("city"))
+    state = _clean(first_address.get("state"))
+
+    raw_opps = [o for o in (lead.get("opportunities") or []) if isinstance(o, dict)] if isinstance(lead.get("opportunities"), list) else []
+    has_opportunity = len(raw_opps) > 0
+    opportunity_count = len(raw_opps)
+    opportunity_stages = sorted({_clean(o.get("status_label")) for o in raw_opps if _clean(o.get("status_label"))})
+    opportunity_status_types = sorted({_clean(o.get("status_type")).lower() for o in raw_opps if _clean(o.get("status_type"))})
+    opportunity_owners = sorted({_clean(o.get("user_name")) for o in raw_opps if _clean(o.get("user_name"))})
+    active_opps = [
+        (idx, _clean(o.get("date_updated")), _clean(o.get("status_label")))
+        for idx, o in enumerate(raw_opps)
+        if _clean(o.get("status_type")).lower() == "active" and _clean(o.get("status_label"))
+    ]
+    active_opps.sort(key=lambda item: (item[1] != "", item[1], -item[0]), reverse=True)
+    active_opportunity_stage = active_opps[0][2] if active_opps else ""
+    owners = sorted({name for name in ([created_by_name] + opportunity_owners) if name})
+
     raw_contacts = lead.get("contacts")
     if raw_contacts is None:
         raw_contacts = []
@@ -255,29 +290,45 @@ def map_lead_json(lead, synced_at):
         )
         title = _clean(contact.get("title"))
         is_primary = index == 0
+        raw_phones = [p for p in (contact.get("phones") or []) if isinstance(p, dict)] if isinstance(contact.get("phones"), list) else []
+        primary_phone = next(
+            (val for p in raw_phones if (val := _clean(p.get("phone_formatted")) or _clean(p.get("phone")))),
+            "",
+        )
+        has_phone = bool(primary_phone)
+        raw_urls = [u for u in (contact.get("urls") or []) if isinstance(u, dict)] if isinstance(contact.get("urls"), list) else []
+        linkedin_url = next(
+            (val for u in raw_urls if "linkedin.com" in (val := _clean(u.get("url"))).lower()),
+            "",
+        )
+        contact_created_at = _clean(contact.get("date_created"))
+        contact_updated_at = _clean(contact.get("date_updated"))
         raw_emails = contact.get("emails")
         if raw_emails is None:
             raw_emails = []
         if not isinstance(raw_emails, list):
             raise SyncFailure(f"Close JSON export has invalid emails list for {contact_id}.")
-        seen_emails = set()
+        seen_emails = {}
         emitted = 0
         for item in raw_emails:
             if isinstance(item, dict):
                 addr = _clean(item.get("email"))
                 email_type = _clean(item.get("type"))
+                is_unsubscribed = bool(item.get("is_unsubscribed"))
             elif isinstance(item, str):
                 addr = item.strip()
                 email_type = ""
+                is_unsubscribed = False
             else:
                 continue
             if not addr:
                 continue
             norm = addr.lower()
             if norm in seen_emails:
+                if is_unsubscribed:
+                    seen_emails[norm]["is_unsubscribed"] = True
                 continue
-            seen_emails.add(norm)
-            contact_rows.append({
+            row = {
                 "close_contact_id": contact_id,
                 "contact_name": full_name,
                 "first_name": first_name,
@@ -286,7 +337,17 @@ def map_lead_json(lead, synced_at):
                 "email": addr,
                 "email_type": email_type,
                 "is_primary_contact": is_primary,
-            })
+                "is_unsubscribed": is_unsubscribed,
+                "has_phone": has_phone,
+                "primary_phone": primary_phone,
+                "phones": raw_phones,
+                "linkedin_url": linkedin_url,
+                "urls": raw_urls,
+                "contact_created_at": contact_created_at,
+                "contact_updated_at": contact_updated_at,
+            }
+            seen_emails[norm] = row
+            contact_rows.append(row)
             emitted += 1
         if emitted == 0:
             contact_rows.append({
@@ -298,6 +359,14 @@ def map_lead_json(lead, synced_at):
                 "email": "",
                 "email_type": "",
                 "is_primary_contact": is_primary,
+                "is_unsubscribed": False,
+                "has_phone": has_phone,
+                "primary_phone": primary_phone,
+                "phones": raw_phones,
+                "linkedin_url": linkedin_url,
+                "urls": raw_urls,
+                "contact_created_at": contact_created_at,
+                "contact_updated_at": contact_updated_at,
             })
 
     primary = contact_rows[0] if contact_rows else {}
@@ -316,6 +385,23 @@ def map_lead_json(lead, synced_at):
         "email": primary.get("email", ""),
         "lead_status": lead_status,
         "industry": industry,
+        "created_by_name": created_by_name,
+        "updated_by_name": updated_by_name,
+        "html_url": html_url,
+        "description": description,
+        "referral_source": referral_source,
+        "job_function": job_function,
+        "seniority_level": seniority_level,
+        "country": country,
+        "city": city,
+        "state": state,
+        "has_opportunity": has_opportunity,
+        "opportunity_count": opportunity_count,
+        "active_opportunity_stage": active_opportunity_stage,
+        "opportunity_stages": opportunity_stages,
+        "opportunity_status_types": opportunity_status_types,
+        "opportunity_owners": opportunity_owners,
+        "owners": owners,
         "source_data": source_data,
         "contacts": contact_rows,
         "last_synced_at": synced_at,

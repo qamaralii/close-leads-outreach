@@ -3,11 +3,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { prepare, editCampaign } from "../actions";
-import { CONTACT_PAGE_SIZE, pageRange, type ContactRow, type ContactSort, type InitialDirectory, type SortDirection } from "@/lib/contact-directory";
+import {
+  CONTACT_PAGE_SIZE,
+  countActiveFilters,
+  EMPTY_CONTACT_FILTERS,
+  MAX_BULK_SELECT,
+  pageRange,
+  serializeContactFilters,
+  type ContactFilters,
+  type ContactRow,
+  type ContactSort,
+  type DirectoryFacets,
+  type InitialDirectory,
+  type SortDirection,
+} from "@/lib/contact-directory";
 import type { SyncJob } from "@/lib/lead-sync";
 import { DeliveryFields } from "../delivery-fields";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type Attachment, type Delivery } from "@/lib/delivery";
 import { SyncControls } from "./sync-controls";
+import { ContactFilterBar } from "./contact-filters";
+import { ContactDetailDrawer } from "./contact-drawer";
 import { HtmlPreview } from "../html-preview";
 import { InlineMediaFields } from "../inline-media-fields";
 import { Icon } from "../icons";
@@ -20,7 +35,14 @@ import {
   MAX_PLAIN_BODY_LENGTH,
 } from "@/lib/html-email";
 import { uploadAttachmentBlob } from "@/lib/upload-attachment";
-import { inferFirstNameFromEmail } from "@/lib/preview";
+import {
+  inferFirstNameFromEmail,
+  MERGE_VARIABLES,
+  resolveFirstName,
+  resolveFullName,
+  resolveLastName,
+  type MergeVariableKey,
+} from "@/lib/preview";
 
 type Contact = ContactRow;
 type Draft = {
@@ -28,6 +50,7 @@ type Draft = {
   revision: number;
   requestId: string;
   leadIds: string[];
+  allowUnsubscribedIds?: string[];
   subject: string;
   body: string;
   isHtml?: boolean;
@@ -57,6 +80,14 @@ export function Composer({
   const [step, setStep] = useState<"contacts" | "compose">(draft ? "compose" : "contacts");
   const [contacts, setContacts] = useState<Contact[]>(initialDirectory?.contacts ?? []);
   const [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
+  const [allowUnsubscribedIds, setAllowUnsubscribedIds] = useState<string[]>(draft?.allowUnsubscribedIds ?? []);
+  const [unsubConfirm, setUnsubConfirm] = useState<{
+    key: string;
+    name: string;
+    email: string;
+    label: string;
+  } | null>(null);
+  const [drawerContactKey, setDrawerContactKey] = useState<string | null>(null);
   const [selectedDetails, setSelectedDetails] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       (draft?.savedContacts ?? []).flatMap(c => {
@@ -68,19 +99,21 @@ export function Composer({
       }),
     ),
   );
-  const [q, setQ] = useState("");
-  const [hasEmailOnly, setHasEmailOnly] = useState(false);
+  const [filters, setFilters] = useState<ContactFilters>(EMPTY_CONTACT_FILTERS);
   const [page, setPage] = useState(0);
   const [count, setCount] = useState(initialDirectory?.count ?? 0);
   const [summary, setSummary] = useState(initialDirectory?.summary ?? null);
+  const [facets, setFacets] = useState<DirectoryFacets | null>(initialDirectory?.facets ?? null);
   const [pageJump, setPageJump] = useState("1");
   const [sort, setSort] = useState<ContactSort>("name");
   const [direction, setDirection] = useState<SortDirection>("asc");
   const [loading, setLoading] = useState(!initialDirectory);
+  const [bulkPending, setBulkPending] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState("");
   const [contactError, setContactError] = useState("");
   const [retry, setRetry] = useState(0);
   const skipInitialFetch = useRef(Boolean(initialDirectory));
-  const lastSearch = useRef("");
+  const lastTextInputs = useRef({ q: "", title: "" });
   const syncCompleted = useCallback(() => setRetry(value => value + 1), []);
 
   const [subject, setSubject] = useState(draft?.subject ?? "Hello {{company}}");
@@ -98,34 +131,42 @@ export function Composer({
   const [requestId, setRequestId] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const activeFieldRef = useRef<"subject" | "body">("body");
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setRequestId(crypto.randomUUID());
   }, []);
 
+  const filterKey = useMemo(() => serializeContactFilters(filters).toString(), [filters]);
+  const hasAnyFilter = useMemo(() => countActiveFilters(filters, true) > 0, [filters]);
+
   useEffect(() => {
     if (skipInitialFetch.current) {
       skipInitialFetch.current = false;
       return;
     }
-    const searchChanged = lastSearch.current !== q;
-    lastSearch.current = q;
+    const textChanged = lastTextInputs.current.q !== filters.q || lastTextInputs.current.title !== filters.title;
+    lastTextInputs.current = { q: filters.q, title: filters.title };
     const controller = new AbortController();
     setLoading(true);
     setContactError("");
     const needSummary = !summary || retry > 0;
+    const needFacets = !facets || retry > 0;
     const run = async () => {
       try {
-        const params = new URLSearchParams({
-          q,
-          page: String(page),
-          sort,
-          direction,
-          summary: needSummary ? "1" : "0",
-          ...(hasEmailOnly ? { hasEmail: "1" } : {}),
-        });
+        const params = serializeContactFilters(
+          filters,
+          new URLSearchParams({
+            page: String(page),
+            sort,
+            direction,
+            summary: needSummary ? "1" : "0",
+            ...(needFacets ? { facets: "1" } : {}),
+          }),
+        );
         const response = await fetch(`/api/contacts?${params}`, { signal: controller.signal });
         if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) throw Error();
         const data = await response.json();
@@ -133,6 +174,7 @@ export function Composer({
           setContacts(data.contacts);
           setCount(data.count);
           if (data.summary) setSummary(data.summary);
+          if (data.facets) setFacets(data.facets);
           const maxPage = Math.max(0, Math.ceil(data.count / CONTACT_PAGE_SIZE) - 1);
           if (page > maxPage) setPage(maxPage);
           setSelectedDetails(current => {
@@ -150,14 +192,14 @@ export function Composer({
         if (!controller.signal.aborted) setLoading(false);
       }
     };
-    const timer = searchChanged ? setTimeout(() => { void run(); }, 250) : null;
+    const timer = textChanged ? setTimeout(() => { void run(); }, 250) : null;
     if (!timer) void run();
     return () => {
       if (timer) clearTimeout(timer);
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, hasEmailOnly, page, sort, direction, retry]);
+  }, [filterKey, page, sort, direction, retry]);
 
   useEffect(() => {
     setPageJump(String(page + 1));
@@ -170,8 +212,185 @@ export function Composer({
     setPage(Math.max(0, Math.min(totalPages - 1, target)));
   }
 
+  function updateFilters(next: ContactFilters) {
+    setFilters(next);
+    setPage(0);
+    setBulkNotice("");
+  }
+
+  function clearAllFilters() {
+    setFilters(EMPTY_CONTACT_FILTERS);
+    setPage(0);
+    setBulkNotice("");
+  }
+
   function edited() {
     setRequestId(crypto.randomUUID());
+  }
+
+  function isRowSelected(rowKey: string, closeLeadId?: string, isPrimary?: boolean) {
+    return selected.includes(rowKey) || Boolean(isPrimary && closeLeadId && selected.includes(closeLeadId));
+  }
+
+  function deselectKey(rowKey: string, closeLeadId?: string, isPrimary?: boolean) {
+    const legacy = Boolean(isPrimary && closeLeadId && selected.includes(closeLeadId));
+    setSelected(current => current.filter(id => id !== rowKey && !(legacy && id === closeLeadId)));
+    setAllowUnsubscribedIds(current => current.filter(id => id !== rowKey && !(legacy && id === closeLeadId)));
+    setSelectedDetails(current => {
+      const next = { ...current };
+      delete next[rowKey];
+      return next;
+    });
+    edited();
+  }
+
+  function requestToggleContact(
+    target: {
+      contact_key: string;
+      close_lead_id: string;
+      contact_name: string | null;
+      email: string | null;
+      is_primary_contact?: boolean;
+      is_unsubscribed?: boolean;
+    },
+    forceNext?: boolean,
+  ) {
+    const rowKey = target.contact_key || target.close_lead_id;
+    const currentlyChecked = isRowSelected(rowKey, target.close_lead_id, target.is_primary_contact);
+    const nextChecked = forceNext ?? !currentlyChecked;
+    if (!nextChecked) {
+      deselectKey(rowKey, target.close_lead_id, target.is_primary_contact);
+      return;
+    }
+    if (!target.email || selected.length >= MAX_BULK_SELECT) return;
+    const label = formatSelectedLabel(target.contact_name, target.email, rowKey);
+    if (target.is_unsubscribed) {
+      setUnsubConfirm({
+        key: rowKey,
+        name: target.contact_name?.trim() || inferFirstNameFromEmail(target.email) || "This contact",
+        email: target.email,
+        label,
+      });
+      return;
+    }
+    setSelected(current => (current.includes(rowKey) ? current : [...current, rowKey]));
+    setSelectedDetails(current => ({ ...current, [rowKey]: label }));
+    edited();
+  }
+
+  function confirmIncludeUnsubscribed() {
+    if (!unsubConfirm) return;
+    const { key, label } = unsubConfirm;
+    setSelected(current => (current.includes(key) || current.length >= MAX_BULK_SELECT ? current : [...current, key]));
+    setAllowUnsubscribedIds(current => (current.includes(key) ? current : [...current, key]));
+    setSelectedDetails(current => ({ ...current, [key]: label }));
+    setUnsubConfirm(null);
+    edited();
+  }
+
+  const eligibleOnPage = useMemo(
+    () => contacts.filter(c => Boolean(c.email) && !c.is_unsubscribed),
+    [contacts],
+  );
+  const selectedOnPageCount = useMemo(
+    () => eligibleOnPage.filter(c => isRowSelected(c.contact_key || c.close_lead_id, c.close_lead_id, c.is_primary_contact)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [eligibleOnPage, selected],
+  );
+  const allOnPageSelected = eligibleOnPage.length > 0 && selectedOnPageCount === eligibleOnPage.length;
+
+  function toggleCurrentPage(selectAll: boolean) {
+    setBulkNotice("");
+    if (selectAll) {
+      const existing = new Set(selected);
+      const nextSelected = [...selected];
+      const nextDetails = { ...selectedDetails };
+      let added = 0;
+      for (const c of eligibleOnPage) {
+        const key = c.contact_key || c.close_lead_id;
+        if (existing.has(key) || (c.is_primary_contact && existing.has(c.close_lead_id))) continue;
+        if (nextSelected.length >= MAX_BULK_SELECT) break;
+        existing.add(key);
+        nextSelected.push(key);
+        nextDetails[key] = formatSelectedLabel(c.contact_name, c.email, key);
+        added += 1;
+      }
+      if (added > 0) {
+        setSelected(nextSelected);
+        setSelectedDetails(nextDetails);
+        edited();
+      }
+    } else {
+      const toRemove = new Set<string>();
+      for (const c of eligibleOnPage) {
+        toRemove.add(c.contact_key || c.close_lead_id);
+        if (c.is_primary_contact) toRemove.add(c.close_lead_id);
+      }
+      setSelected(current => current.filter(id => !toRemove.has(id)));
+      setAllowUnsubscribedIds(current => current.filter(id => !toRemove.has(id)));
+      setSelectedDetails(current => {
+        const next = { ...current };
+        for (const id of toRemove) delete next[id];
+        return next;
+      });
+      edited();
+    }
+  }
+
+  async function selectAllMatching() {
+    setBulkPending(true);
+    setBulkNotice("");
+    setContactError("");
+    try {
+      const params = serializeContactFilters(filters, new URLSearchParams({ sort, direction }));
+      const response = await fetch(`/api/contacts/select?${params}`, { cache: "no-store" });
+      if (!response.ok) throw Error();
+      const data = (await response.json()) as {
+        contacts: { contact_key: string; close_lead_id: string; contact_name: string | null; email: string | null }[];
+        totalEligible: number;
+        truncated: boolean;
+      };
+      const existing = new Set(selected);
+      const nextSelected = [...selected];
+      const nextDetails = { ...selectedDetails };
+      let added = 0;
+      let hitCap = false;
+      for (const c of data.contacts) {
+        const key = c.contact_key || c.close_lead_id;
+        if (existing.has(key)) continue;
+        if (nextSelected.length >= MAX_BULK_SELECT) {
+          hitCap = true;
+          break;
+        }
+        existing.add(key);
+        nextSelected.push(key);
+        nextDetails[key] = formatSelectedLabel(c.contact_name, c.email, key);
+        added += 1;
+      }
+      if (added > 0) {
+        setSelected(nextSelected);
+        setSelectedDetails(nextDetails);
+        edited();
+      }
+      if (data.totalEligible === 0) {
+        setBulkNotice("No eligible emailable contacts match the current filters.");
+      } else if (hitCap || data.truncated) {
+        setBulkNotice(
+          `Added ${added.toLocaleString()} contacts (reached the ${MAX_BULK_SELECT.toLocaleString()}-recipient campaign limit out of ${data.totalEligible.toLocaleString()} eligible matches).`,
+        );
+      } else if (added === 0) {
+        setBulkNotice(`All ${data.totalEligible.toLocaleString()} eligible matching contacts are already selected.`);
+      } else {
+        const skipped = Math.max(0, count - data.totalEligible);
+        setBulkNotice(
+          `Added ${added.toLocaleString()} matching ${added === 1 ? "contact" : "contacts"}${skipped > 0 ? ` (${skipped.toLocaleString()} without email or unsubscribed skipped)` : ""}.`,
+        );
+      }
+    } catch {
+      setContactError("Could not select all matching contacts. Try again.");
+    } finally {
+      setBulkPending(false);
+    }
   }
 
   function switchMode(nextHtml: boolean) {
@@ -201,6 +420,29 @@ export function Composer({
       setBody(current => (current ? `${current}\n${snippet}` : snippet));
       edited();
     }
+  }
+
+  function insertVariable(key: MergeVariableKey) {
+    const token = `{{${key}}}`;
+    if (activeFieldRef.current === "subject") {
+      const el = subjectInputRef.current;
+      if (el && typeof el.selectionStart === "number" && typeof el.selectionEnd === "number") {
+        const start = el.selectionStart, end = el.selectionEnd;
+        const next = subject.slice(0, start) + token + subject.slice(end);
+        setSubject(next);
+        edited();
+        requestAnimationFrame(() => {
+          el.focus();
+          const cursor = start + token.length;
+          el.setSelectionRange(cursor, cursor);
+        });
+      } else {
+        setSubject(current => `${current}${current ? " " : ""}${token}`);
+        edited();
+      }
+      return;
+    }
+    insertAtCursor(token);
   }
 
   async function importSourceFile(file: File | undefined) {
@@ -283,13 +525,20 @@ export function Composer({
     const firstSelected = contacts.find(
       c => selected.includes(c.contact_key || c.close_lead_id) || selected.includes(c.close_lead_id),
     );
-    const sampleFirst =
-      firstSelected?.contact_name?.trim().split(/\s+/)[0] ||
-      inferFirstNameFromEmail(firstSelected?.email) ||
-      "Alex";
-    const sampleCompany = firstSelected?.company_name?.trim() || "Acme Corp";
-    return body.replace(/(?<!\{)\{\{\s*(first_name|company)\s*\}\}(?!\})/g, (_, key: string) =>
-      escapeHtml(key === "first_name" ? sampleFirst : sampleCompany),
+    const samples: Record<MergeVariableKey, string> = {
+      first_name: (firstSelected && resolveFirstName(firstSelected)) || "Alex",
+      last_name: (firstSelected && resolveLastName(firstSelected)) || "Morgan",
+      full_name: (firstSelected && resolveFullName(firstSelected)) || "Alex Morgan",
+      company: firstSelected?.company_name?.trim() || "Acme Corp",
+      title: firstSelected?.contact_title?.trim() || "VP Engineering",
+      industry: firstSelected?.industry?.trim() || "Software",
+      referral_source: firstSelected?.referral_source?.trim() || "Stotio",
+      city: firstSelected?.city?.trim() || "Austin",
+      country: firstSelected?.country?.trim() || "US",
+    };
+    return body.replace(
+      /(?<!\{)\{\{\s*(first_name|last_name|full_name|company|title|industry|referral_source|city|country)\s*\}\}(?!\})/g,
+      (_, key: MergeVariableKey) => escapeHtml(samples[key]),
     );
   }, [isHtml, body, contacts, selected]);
 
@@ -305,9 +554,11 @@ export function Composer({
     setPending(true);
     setError("");
     try {
+      const selectedSet = new Set(selected);
       const input = {
         requestId: draft?.requestId ?? requestId,
         leadIds: selected,
+        allowUnsubscribedIds: allowUnsubscribedIds.filter(id => selectedSet.has(id)),
         subject,
         body,
         isHtml,
@@ -390,90 +641,99 @@ export function Composer({
               initialSync={initialSync}
               summary={summary}
               matchingCount={count}
-              filtered={Boolean(q.trim() || hasEmailOnly)}
+              filtered={hasAnyFilter}
             />
 
-            <div className="contact-toolbar">
-              <label className="search-field">
-                Search contacts
-                <input
-                  type="search"
-                  placeholder="Search by name, company, or email"
-                  value={q}
-                  onChange={e => {
-                    setQ(e.target.value);
-                    setPage(0);
-                  }}
-                />
-              </label>
-              <label className={`filter-toggle${hasEmailOnly ? " active" : ""}`}>
-                <input
-                  type="checkbox"
-                  checked={hasEmailOnly}
-                  onChange={e => {
-                    setHasEmailOnly(e.target.checked);
-                    setPage(0);
-                  }}
-                />
-                <span>Has email only</span>
-              </label>
-              <label className="sort-field">
-                Sort by
-                <select
-                  value={sort}
-                  onChange={e => {
-                    const next = e.target.value as ContactSort;
-                    setSort(next);
-                    setDirection(next === "created" ? "desc" : "asc");
-                    setPage(0);
-                  }}
-                >
-                  <option value="name">Name</option>
-                  <option value="company">Company</option>
-                  <option value="created">Created in Close</option>
-                </select>
-              </label>
-              <label className="order-field">
-                Order
-                <select
-                  value={direction}
-                  onChange={e => {
-                    setDirection(e.target.value as SortDirection);
-                    setPage(0);
-                  }}
-                >
-                  <option value="asc">{sort === "created" ? "Oldest first" : "A–Z"}</option>
-                  <option value="desc">{sort === "created" ? "Newest first" : "Z–A"}</option>
-                </select>
-              </label>
-            </div>
+            <ContactFilterBar
+              filters={filters}
+              facets={facets}
+              sort={sort}
+              direction={direction}
+              onChangeFilters={updateFilters}
+              onChangeSort={next => {
+                setSort(next);
+                setPage(0);
+              }}
+              onChangeDirection={next => {
+                setDirection(next);
+                setPage(0);
+              }}
+              onClearAll={clearAllFilters}
+            />
+
+            {count > 0 && !contactError && (
+              <div className="bulk-select-bar" aria-live="polite">
+                <div className="bulk-select-left">
+                  <span className="muted">
+                    {hasAnyFilter
+                      ? `${count.toLocaleString()} matching ${count === 1 ? "contact" : "contacts"}`
+                      : `${count.toLocaleString()} total contacts`}
+                    {eligibleOnPage.length > 0 ? ` · ${selectedOnPageCount} of ${eligibleOnPage.length} eligible on page selected` : ""}
+                  </span>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="secondary small"
+                    disabled={pending || loading || bulkPending || selected.length >= MAX_BULK_SELECT}
+                    onClick={() => void selectAllMatching()}
+                  >
+                    {bulkPending
+                      ? "Selecting matching…"
+                      : `Select all ${Math.min(count, MAX_BULK_SELECT).toLocaleString()} matching`}
+                  </button>
+                  {selected.length > 0 && (
+                    <button
+                      type="button"
+                      className="quiet small"
+                      disabled={pending || bulkPending}
+                      onClick={() => {
+                        setSelected([]);
+                        setAllowUnsubscribedIds([]);
+                        setSelectedDetails({});
+                        setBulkNotice("");
+                        edited();
+                      }}
+                    >
+                      Clear selection ({selected.length})
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {bulkNotice && (
+              <div className="bulk-notice" role="status">
+                <span>{bulkNotice}</span>
+                <button type="button" className="quiet small" aria-label="Dismiss notice" onClick={() => setBulkNotice("")}>
+                  ×
+                </button>
+              </div>
+            )}
 
             {selected.length > 0 && (
               <details className="selected-drawer">
                 <summary>
                   Review selected contacts ({selected.length} of 1,000 max)
+                  {allowUnsubscribedIds.filter(id => selected.includes(id)).length > 0 && (
+                    <> · {allowUnsubscribedIds.filter(id => selected.includes(id)).length} unsubscribed override</>
+                  )}
                 </summary>
                 <div className="selected-chips">
                   {selected.map(id => {
                     const match = contacts.find(c => (c.contact_key || c.close_lead_id) === id || c.close_lead_id === id);
                     const name = selectedDetails[id] || (match ? formatSelectedLabel(match.contact_name, match.email, id) : id);
+                    const isOverride = allowUnsubscribedIds.includes(id);
                     return (
                       <span className="selected-chip" key={id}>
                         <span>{name}</span>
+                        {isOverride && <span className="tag tag-unsub">Unsubscribed</span>}
                         <button
                           type="button"
                           className="quiet"
                           disabled={pending}
                           aria-label={`Remove ${name}`}
-                          onClick={() => {
-                            setSelected(selected.filter(value => value !== id));
-                            setSelectedDetails(current => {
-                              const next = { ...current };
-                              delete next[id];
-                              return next;
-                            });
-                            edited();
-                          }}
+                          onClick={() => deselectKey(id)}
                         >
                           ×
                         </button>
@@ -500,19 +760,15 @@ export function Composer({
                 </div>
               ) : !contacts.length ? (
                 <div className="empty-state">
-                  <h2>{q || hasEmailOnly ? "No matching contacts" : "No contacts to show"}</h2>
-                  <p>{q || hasEmailOnly ? "Try clearing your search or email filter." : "Click Sync from Close above to import your contacts."}</p>
-                  {(q || hasEmailOnly) && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => {
-                        setQ("");
-                        setHasEmailOnly(false);
-                        setPage(0);
-                      }}
-                    >
-                      Clear filters
+                  <h2>{hasAnyFilter ? "No matching contacts" : "No contacts to show"}</h2>
+                  <p>
+                    {hasAnyFilter
+                      ? "Try adjusting or clearing your active filters."
+                      : "Click Sync from Close above to import your contacts."}
+                  </p>
+                  {hasAnyFilter && (
+                    <button type="button" className="secondary" onClick={clearAllFilters}>
+                      Clear all filters
                     </button>
                   )}
                 </div>
@@ -521,37 +777,28 @@ export function Composer({
                   <thead>
                     <tr>
                       <th>
-                        <span aria-label="Select">✓</span>
+                        <input
+                          type="checkbox"
+                          aria-label={allOnPageSelected ? "Deselect all eligible contacts on this page" : "Select all eligible contacts on this page"}
+                          title="Select/deselect eligible contacts on this page (skips unsubscribed)"
+                          checked={allOnPageSelected}
+                          disabled={pending || eligibleOnPage.length === 0}
+                          onChange={e => toggleCurrentPage(e.target.checked)}
+                        />
                       </th>
                       <th>Contact</th>
                       <th>Email</th>
                       <th>Company</th>
-                      <th title="Close lead creation date">Created in Close (UTC)</th>
+                      <th>Status &amp; Stage</th>
+                      <th title="Close lead creation date">Created</th>
+                      <th aria-label="Details" style={{ width: 48 }} />
                     </tr>
                   </thead>
                   <tbody>
                     {contacts.map(c => {
                       const rowKey = c.contact_key || c.close_lead_id;
-                      const legacySelected = c.is_primary_contact && selected.includes(c.close_lead_id);
-                      const checked = selected.includes(rowKey) || legacySelected;
-                      const canSelect = Boolean(c.email) && (checked || selected.length < 1000);
-                      const toggle = (nextChecked: boolean) => {
-                        if (nextChecked) {
-                          setSelected([...selected, rowKey]);
-                          setSelectedDetails(current => ({
-                            ...current,
-                            [rowKey]: formatSelectedLabel(c.contact_name, c.email, rowKey),
-                          }));
-                        } else {
-                          setSelected(selected.filter(id => id !== rowKey && !(legacySelected && id === c.close_lead_id)));
-                          setSelectedDetails(current => {
-                            const next = { ...current };
-                            delete next[rowKey];
-                            return next;
-                          });
-                        }
-                        edited();
-                      };
+                      const checked = isRowSelected(rowKey, c.close_lead_id, c.is_primary_contact);
+                      const canSelect = Boolean(c.email) && (checked || selected.length < MAX_BULK_SELECT);
                       const inferredName = !c.contact_name?.trim() ? inferFirstNameFromEmail(c.email) : null;
                       return (
                         <tr
@@ -561,34 +808,70 @@ export function Composer({
                           <td>
                             <input
                               aria-label={`Select ${formatSelectedLabel(c.contact_name, c.email, rowKey)}`}
-                              title={!c.email ? "A valid email address is required" : undefined}
+                              title={
+                                !c.email
+                                  ? "A valid email address is required"
+                                  : c.is_unsubscribed
+                                    ? "Unsubscribed in Close — confirmation required to include"
+                                    : undefined
+                              }
                               type="checkbox"
                               checked={checked}
                               disabled={pending || !canSelect}
-                              onChange={e => toggle(e.target.checked)}
+                              onChange={e => requestToggleContact(c, e.target.checked)}
                             />
                           </td>
                           <td>
-                            <span className="contact-name">
+                            <button
+                              type="button"
+                              className="contact-name-btn"
+                              onClick={() => setDrawerContactKey(c.contact_key)}
+                            >
                               {c.contact_name?.trim() || inferredName || "Unnamed contact"}
-                              {inferredName && (
-                                <>
-                                  {" "}
-                                  <span className="email-type-tag" title="First name inferred from email address for personalization">
-                                    From email
-                                  </span>
-                                </>
-                              )}
-                            </span>
+                            </button>
+                            {inferredName && (
+                              <>
+                                {" "}
+                                <span className="email-type-tag" title="First name inferred from email address for personalization">
+                                  From email
+                                </span>
+                              </>
+                            )}
                             {c.contact_title && <small>{c.contact_title}</small>}
                           </td>
                           <td>
                             <span className="contact-email">
                               <span>{c.email || "No email address"}</span>
                               {c.email && c.email_type && <span className="email-type-tag">{c.email_type}</span>}
+                              {c.is_unsubscribed && (
+                                <span className="tag tag-unsub" title="Marked unsubscribed in Close CRM">
+                                  Unsubscribed
+                                </span>
+                              )}
                             </span>
                           </td>
-                          <td className="contact-company">{c.company_name || "—"}</td>
+                          <td className="contact-company">
+                            <div>{c.company_name || "—"}</div>
+                            {(c.country || c.referral_source) && (
+                              <small>
+                                {[c.country, c.referral_source].filter(Boolean).join(" · ")}
+                              </small>
+                            )}
+                          </td>
+                          <td>
+                            <div className="status-stage-cell">
+                              {c.lead_status && <span className="tag">{c.lead_status}</span>}
+                              {c.active_opportunity_stage ? (
+                                <span className="tag tag-brand" title="Active Close opportunity stage">
+                                  {c.active_opportunity_stage}
+                                </span>
+                              ) : c.has_opportunity ? (
+                                <span className="tag" title="Closed Close opportunity">
+                                  {c.opportunity_stages[0] || "Opportunity"}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
                           <td className="contact-date">
                             {c.close_created_at ? (
                               <time dateTime={c.close_created_at} title={new Date(c.close_created_at).toISOString()}>
@@ -602,6 +885,17 @@ export function Composer({
                             ) : (
                               "—"
                             )}
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="quiet small"
+                              aria-label={`View Close details for ${formatSelectedLabel(c.contact_name, c.email, rowKey)}`}
+                              title="View full Close details"
+                              onClick={() => setDrawerContactKey(c.contact_key)}
+                            >
+                              <Icon name="info" size={16} />
+                            </button>
                           </td>
                         </tr>
                       );
@@ -708,7 +1002,9 @@ export function Composer({
                   disabled={pending}
                   onClick={() => {
                     setSelected([]);
+                    setAllowUnsubscribedIds([]);
                     setSelectedDetails({});
+                    setBulkNotice("");
                     edited();
                   }}
                 >
@@ -753,7 +1049,7 @@ export function Composer({
             <div className="card-head">
               <div>
                 <h2>Message content</h2>
-                <p>Personalize with <code>{"{{first_name}}"}</code> and <code>{"{{company}}"}</code>. You’ll review every rendered email next.</p>
+                <p>Click any Close variable below to insert it into your subject or body. You’ll review every rendered email next.</p>
               </div>
               <div className="segmented" role="group" aria-label="Message format">
                 <button
@@ -775,12 +1071,33 @@ export function Composer({
               </div>
             </div>
 
+            <div className="variable-bar" role="group" aria-label="Insert merge variable">
+              <span className="variable-bar-label">Insert variable:</span>
+              {MERGE_VARIABLES.map(v => (
+                <button
+                  key={v.key}
+                  type="button"
+                  className="variable-pill"
+                  disabled={pending}
+                  title={`Insert {{${v.key}}} (${v.label})`}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => insertVariable(v.key)}
+                >
+                  <code>{`{{${v.key}}}`}</code>
+                </button>
+              ))}
+            </div>
+
             <label>
               Subject <span className="input-count">{subject.length}/998</span>
               <input
+                ref={subjectInputRef}
                 maxLength={998}
                 disabled={pending}
                 value={subject}
+                onFocus={() => {
+                  activeFieldRef.current = "subject";
+                }}
                 onChange={e => {
                   setSubject(e.target.value);
                   edited();
@@ -864,6 +1181,9 @@ export function Composer({
                           maxLength={maxBodyLength}
                           disabled={pending}
                           value={body}
+                          onFocus={() => {
+                            activeFieldRef.current = "body";
+                          }}
                           onChange={e => {
                             setBody(e.target.value);
                             edited();
@@ -879,7 +1199,7 @@ export function Composer({
                     <div>
                       <HtmlPreview html={samplePreviewHtml} inlineFiles={inlineFiles} title="Live HTML email preview" />
                       <p className="field-help">
-                        Sample values shown for <code>{"{{first_name}}"}</code> and <code>{"{{company}}"}</code>.
+                        Sample values shown for Close merge variables.
                       </p>
                     </div>
                   )}
@@ -909,6 +1229,9 @@ export function Composer({
                     maxLength={maxBodyLength}
                     disabled={pending}
                     value={body}
+                    onFocus={() => {
+                      activeFieldRef.current = "body";
+                    }}
                     onChange={e => {
                       setBody(e.target.value);
                       edited();
@@ -1037,6 +1360,56 @@ export function Composer({
             </div>
           </div>
         </>
+      )}
+      <ContactDetailDrawer
+        contactKey={drawerContactKey}
+        isSelected={key => selected.includes(key)}
+        onClose={() => setDrawerContactKey(null)}
+        onOpenContact={key => setDrawerContactKey(key)}
+        onToggleSelect={contact => requestToggleContact(contact)}
+      />
+
+      {unsubConfirm && (
+        <div
+          className="preview-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsub-confirm-title"
+          onClick={e => {
+            if (e.target === e.currentTarget) setUnsubConfirm(null);
+          }}
+        >
+          <div className="confirm-modal-card">
+            <div className="confirm-modal-head">
+              <div className="row">
+                <span className="tag tag-unsub">Unsubscribed in Close</span>
+              </div>
+              <button type="button" className="quiet" aria-label="Cancel" onClick={() => setUnsubConfirm(null)}>
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <div className="confirm-modal-body">
+              <h2 id="unsub-confirm-title" style={{ margin: "0 0 8px" }}>
+                Include unsubscribed contact?
+              </h2>
+              <p style={{ margin: "0 0 8px" }}>
+                <strong>{unsubConfirm.name}</strong> ({unsubConfirm.email}) is marked as{" "}
+                <strong>Unsubscribed</strong> in Close CRM and is automatically excluded from campaigns.
+              </p>
+              <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+                Confirm only if you have permission to email this contact for this campaign. Global workspace suppressions remain enforced.
+              </p>
+            </div>
+            <div className="confirm-modal-foot">
+              <button type="button" className="secondary" onClick={() => setUnsubConfirm(null)}>
+                Cancel
+              </button>
+              <button type="button" onClick={confirmIncludeUnsubscribed}>
+                Include anyway
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

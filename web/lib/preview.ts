@@ -76,6 +76,7 @@ const GENERIC_EMAIL_PREFIXES = new Set([
   "banking", "customercare", "care", "desk", "helpdesk", "connect", "welcome", "onboarding",
   "growth", "success", "community", "general", "reception", "frontdesk", "orders", "order", "store",
   "shop", "subscribe", "unsubscribe", "reply", "auto", "bot", "system", "daemon", "root", "test", "demo",
+  "usergroups", "procurement", "indirectprocurement",
 ]);
 
 const GENERIC_EMAIL_TOKENS = new Set([
@@ -98,29 +99,304 @@ export function inferFirstNameFromEmail(email: string | null | undefined): strin
   return candidate[0].toUpperCase() + candidate.slice(1).toLowerCase();
 }
 
+const HONORIFIC_PREFIXES = new Set([
+  "mr", "mrs", "ms", "miss", "mx", "dr", "prof", "professor", "sir", "madam",
+  "capt", "captain", "col", "colonel", "maj", "major", "gen", "general",
+  "lt", "rev", "hon", "shri", "smt", "eng", "engr",
+]);
+
+const NAME_SUFFIXES = new Set([
+  "jr", "sr", "ii", "iii", "iv", "v", "phd", "md", "mba", "cpa", "pmp",
+  "esq", "cfa", "cissp", "inc", "llc", "ltd", "gmbh", "corp", "pvt", "llp",
+]);
+
+const NON_PERSON_COMMA_PREFIXES = new Set([
+  "office", "events", "event", "team", "department", "dept", "support",
+  "admin", "info", "sales", "hr", "marketing", "operations", "ops",
+  "helpdesk", "careers", "billing", "accounts", "communications",
+]);
+
+function stripEdgePunctuation(token: string): string {
+  return token.replace(/^[,;:|/\\._"'`()\[\]<>\s-]+|[,;:|/\\"'`()\[\]<>\s-]+$/g, "").trim();
+}
+
+function cleanNameToken(raw: string): string {
+  let cleaned = stripEdgePunctuation(raw).replace(/\.+$/g, "");
+  // Strip trailing numeric disambiguators attached to alphabetic names (e.g. "Sharma1" -> "Sharma", "chauhan2" -> "chauhan").
+  if (/^[A-Za-z\u00C0-\u024F]{2,}\d+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\d+$/, "");
+  }
+  return cleaned.trim();
+}
+
+function normalizeWordCase(token: string): string {
+  const letters = token.replace(/[^A-Za-z\u00C0-\u024F]/g, "");
+  if (!letters) return token;
+  const allUpper = letters.length > 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase();
+  const allLower = letters.length >= 2 && letters === letters.toLowerCase() && letters !== letters.toUpperCase();
+  if (!allUpper && !allLower) return token;
+  return token
+    .split("-")
+    .map(part => (part ? part[0].toUpperCase() + part.slice(1).toLowerCase() : part))
+    .join("-");
+}
+
+function isInitialToken(token: string): boolean {
+  return /^(?:[A-Za-z]\.?|[A-Za-z]\.[A-Za-z]\.?)$/.test(token.trim());
+}
+
+function isHonorificToken(token: string): boolean {
+  return HONORIFIC_PREFIXES.has(token.trim().toLowerCase().replace(/\.+$/g, ""));
+}
+
+function looksLikeSuffix(text: string): boolean {
+  const tokens = text
+    .trim()
+    .split(/[\s,]+/)
+    .map(t => t.toLowerCase().replace(/\.+$/g, ""))
+    .filter(Boolean);
+  return tokens.length > 0 && tokens.every(t => NAME_SUFFIXES.has(t));
+}
+
+function stripNameAnnotations(raw: string): string {
+  let text = raw
+    // Remove angle-bracketed emails: "Hijas Hassan <hijas@ctrl.qa>"
+    .replace(/<[^>]*@[^>]*>/g, " ")
+    // Remove standalone inline email tokens: "Daniel Medina dmedina@hortifrut.com (Head)"
+    .replace(/\S+@\S+/g, " ")
+    // Remove parenthetical or bracketed notes: "Joyce Lin (Fremont Christy St)"
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\[[^\]]*\]/g, " ");
+  // Remove "/Department" or "/Team" suffixes while keeping the person's name before "/"
+  if (text.includes("/")) {
+    const beforeSlash = text.split("/")[0]?.trim() ?? "";
+    if (beforeSlash) text = beforeSlash;
+  }
+  return text.replace(/[;|]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function extractFirstFromTokens(rawTokens: string[]): { first: string | null; rest: string[] } {
+  const tokens = rawTokens.map(t => t.trim()).filter(Boolean);
+  while (tokens.length > 1 && isHonorificToken(tokens[0])) {
+    tokens.shift();
+  }
+  if (!tokens.length) return { first: null, rest: [] };
+
+  // Skip a leading single-letter initial when followed by a real given name + surname (e.g. "K. Radhika Yadav" -> "Radhika").
+  if (
+    tokens.length >= 3 &&
+    isInitialToken(tokens[0]) &&
+    cleanNameToken(tokens[1]).replace(/[^A-Za-z\u00C0-\u024F]/g, "").length >= 2
+  ) {
+    const given = normalizeWordCase(cleanNameToken(tokens[1]));
+    if (given) return { first: given, rest: tokens.slice(2) };
+  }
+
+  const first = normalizeWordCase(cleanNameToken(tokens[0]));
+  return { first: first || null, rest: tokens.slice(1) };
+}
+
+export type ParsedContactName = {
+  firstName: string | null;
+  lastName: string | null;
+  fullName: string | null;
+  inferredFromEmail: boolean;
+};
+
+function needsFirstNameRepair(rawFirst: string, rawFull: string): boolean {
+  if (!rawFirst) return true;
+  if (rawFull.includes(",")) return true;
+  if (rawFull.includes(" - ")) return true;
+  if (/[,@/|()\[\]]/.test(rawFirst)) return true;
+  if (/[._]/.test(rawFirst)) return true;
+  if (/\d/.test(rawFirst)) return true;
+  if (isHonorificToken(rawFirst) || isInitialToken(rawFirst)) return true;
+  const letters = rawFirst.replace(/[^A-Za-z\u00C0-\u024F]/g, "");
+  if (letters.length > 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()) return true;
+  if (letters.length >= 2 && letters === letters.toLowerCase() && letters !== letters.toUpperCase()) return true;
+  return false;
+}
+
+export function parseContactName(
+  lead: Pick<Lead, "contact_name" | "first_name" | "last_name" | "email">,
+): ParsedContactName {
+  const rawFull = lead.contact_name?.trim() ?? "";
+  const rawFirst = lead.first_name?.trim() ?? "";
+  const rawLast = lead.last_name?.trim() ?? "";
+  const fallbackEmail =
+    lead.email?.trim() ||
+    (rawFull.includes("@") ? rawFull : "") ||
+    (rawFirst.includes("@") ? rawFirst : "");
+
+  // Respect clean, explicitly supplied first_name when neither contact_name nor first_name shows Close splitting issues.
+  if (rawFirst && !needsFirstNameRepair(rawFirst, rawFull)) {
+    const cleanLast =
+      rawLast && !rawLast.includes("@") && !/[,@/|]/.test(rawLast)
+        ? normalizeWordCase(cleanNameToken(rawLast))
+        : null;
+    const cleanFull = rawFull && !rawFull.includes("@") ? rawFull : [rawFirst, cleanLast].filter(Boolean).join(" ");
+    return {
+      firstName: rawFirst,
+      lastName: cleanLast || null,
+      fullName: cleanFull || rawFirst,
+      inferredFromEmail: false,
+    };
+  }
+
+  // 1. Parse contact_name when it's not merely an email address.
+  if (rawFull) {
+    const cleanedFull = stripNameAnnotations(rawFull);
+    if (cleanedFull) {
+      // Handle single dotted/underscored usernames stored as contact_name (e.g. "manoj.kumar .", "ritik.chauhan2").
+      const compactFull = cleanedFull.replace(/\s+\.+$/, "").trim();
+      if (!compactFull.includes(" ") && !compactFull.includes(",") && /[._]/.test(compactFull)) {
+        const parts = compactFull
+          .split(/[._]+/)
+          .map(p => normalizeWordCase(cleanNameToken(p)))
+          .filter(p => /^[A-Za-z\u00C0-\u024F]{2,}$/.test(p));
+        if (parts.length >= 1) {
+          const first = parts[0];
+          const last = parts.length >= 2 ? parts.slice(1).join(" ") : null;
+          return {
+            firstName: first,
+            lastName: last,
+            fullName: last ? `${first} ${last}` : first,
+            inferredFromEmail: false,
+          };
+        }
+      }
+
+      // Handle "Last, First [Middle]" format from Outlook/Exchange/Close (e.g. "K, Preetham", "Haque, Syed", "Kapasi, Jay N.").
+      if (cleanedFull.includes(",")) {
+        const commaIdx = cleanedFull.indexOf(",");
+        const leftRaw = cleanedFull.slice(0, commaIdx).trim();
+        const rightRaw = cleanedFull.slice(commaIdx + 1).replace(/,/g, " ").trim();
+        const leftTokens = leftRaw.split(/\s+/).filter(Boolean);
+        const firstLeftWord = (leftTokens[0] ?? "").toLowerCase().replace(/[^a-z]/g, "");
+        const isLastCommaFirst =
+          leftTokens.length >= 1 &&
+          leftTokens.length <= 3 &&
+          Boolean(rightRaw) &&
+          !NON_PERSON_COMMA_PREFIXES.has(firstLeftWord) &&
+          !looksLikeSuffix(rightRaw);
+
+        if (isLastCommaFirst) {
+          const rightTokens = rightRaw.split(/\s+/).filter(Boolean);
+          const { first } = extractFirstFromTokens(rightTokens);
+          const cleanedRight = rightTokens
+            .filter(t => !isHonorificToken(t))
+            .map(t => (isInitialToken(t) ? t.toUpperCase() : normalizeWordCase(cleanNameToken(t))))
+            .filter(Boolean)
+            .join(" ");
+          const cleanedLeft = leftTokens
+            .map(t => (isInitialToken(t) ? t.toUpperCase() : normalizeWordCase(cleanNameToken(t))))
+            .filter(Boolean)
+            .join(" ");
+          if (first) {
+            return {
+              firstName: first,
+              lastName: cleanedLeft || null,
+              fullName: [cleanedRight || first, cleanedLeft].filter(Boolean).join(" ") || first,
+              inferredFromEmail: false,
+            };
+          }
+        }
+      }
+
+      // Handle "Company - Person" pattern (e.g. "PYLON - Suyash") when left side is ALL CAPS and right side is a single person name.
+      if (cleanedFull.includes(" - ")) {
+        const [leftPart, rightPart] = cleanedFull.split(/\s+-\s+/, 2);
+        const leftLetters = (leftPart ?? "").replace(/[^A-Za-z]/g, "");
+        const rightTokens = (rightPart ?? "").trim().split(/\s+/).filter(Boolean);
+        if (
+          leftLetters.length >= 2 &&
+          leftLetters === leftLetters.toUpperCase() &&
+          rightTokens.length >= 1 &&
+          rightTokens.length <= 2 &&
+          !/office|team|dept/i.test(rightPart ?? "")
+        ) {
+          const { first, rest } = extractFirstFromTokens(rightTokens);
+          if (first) {
+            const last = rest.map(t => normalizeWordCase(cleanNameToken(t))).filter(Boolean).join(" ") || null;
+            return {
+              firstName: first,
+              lastName: last,
+              fullName: last ? `${first} ${last}` : first,
+              inferredFromEmail: false,
+            };
+          }
+        }
+      }
+
+      // Standard "First [Middle] Last" format.
+      const tokens = cleanedFull
+        .replace(/,/g, " ")
+        .split(/\s+/)
+        .map(t => t.trim())
+        .filter(t => t && t !== "-" && t !== ".");
+      // Remove trailing credential suffixes like "Jr.", "PhD" from tokens before splitting.
+      while (tokens.length > 1 && looksLikeSuffix(tokens[tokens.length - 1])) {
+        tokens.pop();
+      }
+      const { first, rest } = extractFirstFromTokens(tokens);
+      const cleanedRest = rest
+        .map(t => (isInitialToken(t) ? t.toUpperCase() : normalizeWordCase(cleanNameToken(t))))
+        .filter(Boolean);
+      const last = cleanedRest.length ? cleanedRest[cleanedRest.length - 1] : null;
+      const fullName = [first, ...cleanedRest].filter(Boolean).join(" ") || null;
+      if (first && !isHonorificToken(first)) {
+        return {
+          firstName: first,
+          lastName: last,
+          fullName,
+          inferredFromEmail: false,
+        };
+      }
+    }
+  }
+
+  // 2. Fallback to cleaned direct first_name / last_name columns (when contact_name was absent or empty).
+  if (rawFirst && !rawFirst.includes("@")) {
+    const cleanedFirst = normalizeWordCase(cleanNameToken(stripNameAnnotations(rawFirst)));
+    const cleanedLast =
+      rawLast && !rawLast.includes("@")
+        ? normalizeWordCase(cleanNameToken(stripNameAnnotations(rawLast)))
+        : null;
+    if (cleanedFirst && !isHonorificToken(cleanedFirst)) {
+      return {
+        firstName: cleanedFirst,
+        lastName: cleanedLast || null,
+        fullName: [cleanedFirst, cleanedLast].filter(Boolean).join(" "),
+        inferredFromEmail: false,
+      };
+    }
+  }
+
+  // 3. Final fallback: safe email-derived first name (rejecting generic/role/automailer addresses).
+  const inferred = inferFirstNameFromEmail(fallbackEmail);
+  return {
+    firstName: inferred,
+    lastName: null,
+    fullName: inferred,
+    inferredFromEmail: Boolean(inferred),
+  };
+}
+
 export function resolveFirstName(lead: Pick<Lead, "first_name" | "contact_name" | "email">): string | null {
-  const direct = lead.first_name?.trim();
-  if (direct) return direct;
-  const fromContactName = lead.contact_name?.trim().split(/\s+/)[0];
-  if (fromContactName) return fromContactName;
-  return inferFirstNameFromEmail(lead.email);
+  return parseContactName(lead).firstName;
 }
 
 export function resolveLastName(lead: Pick<Lead, "last_name" | "contact_name">): string | null {
+  const parsed = parseContactName({ ...lead, first_name: null, email: null });
+  if (parsed.lastName) return parsed.lastName;
   const direct = lead.last_name?.trim();
-  if (direct) return direct;
-  const full = lead.contact_name?.trim();
-  if (!full) return null;
-  const parts = full.split(/\s+/);
-  return parts.length > 1 ? parts.slice(1).join(" ") : null;
+  if (!direct || direct.includes("@")) return null;
+  const cleaned = normalizeWordCase(cleanNameToken(stripNameAnnotations(direct)));
+  return cleaned || null;
 }
 
 export function resolveFullName(lead: Pick<Lead, "contact_name" | "first_name" | "last_name" | "email">): string | null {
-  const full = lead.contact_name?.trim();
-  if (full) return full;
-  const combined = [lead.first_name?.trim(), lead.last_name?.trim()].filter(Boolean).join(" ");
-  if (combined) return combined;
-  return resolveFirstName(lead);
+  return parseContactName(lead).fullName;
 }
 
 function resolveMergeField(lead: Lead, key: MergeVariableKey): string | null | undefined {

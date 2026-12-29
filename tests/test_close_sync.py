@@ -336,6 +336,15 @@ class CloseSyncTests(unittest.TestCase):
         self.assertEqual(c1["linkedin_url"], "https://www.linkedin.com/in/adalovelace")
         self.assertEqual(c1["contact_created_at"], "2026-02-01T10:00:00Z")
 
+        # Test clean _split_name normalization for Last-comma-First, honorifics, email-as-name, and dotted usernames
+        self.assertEqual(sync._split_name("K, Preetham", "K,", "Preetham"), ("K, Preetham", "Preetham", "K"))
+        self.assertEqual(sync._split_name("Haque, Syed", "Haque,", "Syed"), ("Haque, Syed", "Syed", "Haque"))
+        self.assertEqual(sync._split_name("Kapasi, Jay N.", "Kapasi,", "N."), ("Kapasi, Jay N.", "Jay", "Kapasi"))
+        self.assertEqual(sync._split_name("Capt. Manoj Kumar Kalamegam", "Capt.", "Kalamegam"), ("Capt. Manoj Kumar Kalamegam", "Manoj", "Kalamegam"))
+        self.assertEqual(sync._split_name("K.S. Anish Pillai", "K.S.", "Pillai"), ("K.S. Anish Pillai", "Anish", "Pillai"))
+        self.assertEqual(sync._split_name("manoj.kumar .", "manoj.kumar", "."), ("manoj.kumar .", "Manoj", "Kumar"))
+        self.assertEqual(sync._split_name("harish.sreedasyam@accenture.com", "harish.sreedasyam@accenture.com", ""), ("harish.sreedasyam@accenture.com", "", ""))
+
         # Test NDJSON format
         ndjson = "\n".join(json.dumps(item) for item in leads).encode("utf-8")
         db2, close2 = FakeDB(), FakeClose(ndjson)

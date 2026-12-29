@@ -41,6 +41,7 @@ import { uploadAttachmentBlob } from "@/lib/upload-attachment";
 import {
   inferFirstNameFromEmail,
   MERGE_VARIABLES,
+  parseContactName,
   resolveFirstName,
   resolveFullName,
   resolveLastName,
@@ -77,7 +78,8 @@ type Draft = {
 };
 
 function formatSelectedLabel(name: string | null | undefined, email: string | null | undefined, fallback: string) {
-  const cleanName = name?.trim() || inferFirstNameFromEmail(email);
+  const parsed = parseContactName({ contact_name: name ?? null, first_name: null, last_name: null, email: email ?? null });
+  const cleanName = parsed.fullName || inferFirstNameFromEmail(email);
   const cleanEmail = email?.trim();
   if (cleanName && cleanEmail) return `${cleanName} (${cleanEmail})`;
   return cleanName || cleanEmail || fallback;
@@ -1008,7 +1010,9 @@ export function Composer({
                       const rowKey = c.contact_key || c.close_lead_id;
                       const checked = isRowSelected(rowKey, c.close_lead_id, c.is_primary_contact);
                       const canSelect = Boolean(c.email) && (checked || selected.length < MAX_BULK_SELECT);
-                      const inferredName = !c.contact_name?.trim() ? inferFirstNameFromEmail(c.email) : null;
+                      const parsedName = parseContactName(c);
+                      const displayName = parsedName.fullName || "Unnamed contact";
+                      const inferredName = parsedName.inferredFromEmail ? parsedName.firstName : null;
                       return (
                         <tr
                           key={rowKey}
@@ -1036,7 +1040,7 @@ export function Composer({
                               className="contact-name-btn"
                               onClick={() => setDrawerContactKey(c.contact_key)}
                             >
-                              {c.contact_name?.trim() || inferredName || "Unnamed contact"}
+                              {displayName}
                             </button>
                             {inferredName && (
                               <>

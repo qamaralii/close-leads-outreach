@@ -205,15 +205,138 @@ def _clean(value):
     return str(value).strip() if value is not None else ""
 
 
+_HONORIFICS = {
+    "mr", "mrs", "ms", "miss", "mx", "dr", "prof", "professor", "sir", "madam",
+    "capt", "captain", "col", "colonel", "maj", "major", "gen", "general",
+    "lt", "rev", "hon", "shri", "smt", "eng", "engr",
+}
+_NAME_SUFFIXES = {
+    "jr", "sr", "ii", "iii", "iv", "v", "phd", "md", "mba", "cpa", "pmp",
+    "esq", "cfa", "cissp", "inc", "llc", "ltd", "gmbh", "corp", "pvt", "llp",
+}
+_NON_PERSON_COMMA_PREFIXES = {
+    "office", "events", "event", "team", "department", "dept", "support",
+    "admin", "info", "sales", "hr", "marketing", "operations", "ops",
+    "helpdesk", "careers", "billing", "accounts", "communications",
+}
+
+
+def _clean_name_token(raw):
+    cleaned = re.sub(r'^[,;:|/\\._"\'`()\[\]<>\s-]+|[,;:|/\\"\'`()\[\]<>\s-]+$', "", raw or "").rstrip(".")
+    if re.fullmatch(r"[A-Za-z\u00C0-\u024F]{2,}\d+", cleaned):
+        cleaned = re.sub(r"\d+$", "", cleaned)
+    return cleaned.strip()
+
+
+def _normalize_word_case(token):
+    letters = re.sub(r"[^A-Za-z\u00C0-\u024F]", "", token)
+    if not letters:
+        return token
+    all_upper = len(letters) > 2 and letters == letters.upper() and letters != letters.lower()
+    all_lower = len(letters) >= 2 and letters == letters.lower() and letters != letters.upper()
+    if not all_upper and not all_lower:
+        return token
+    return "-".join((p[0].upper() + p[1:].lower()) if p else p for p in token.split("-"))
+
+
+def _is_initial(token):
+    return bool(re.fullmatch(r"(?:[A-Za-z]\.?|[A-Za-z]\.[A-Za-z]\.?)", (token or "").strip()))
+
+
+def _is_honorific(token):
+    return (token or "").strip().lower().rstrip(".") in _HONORIFICS
+
+
+def _looks_like_suffix(text):
+    tokens = [t.lower().rstrip(".") for t in re.split(r"[\s,]+", (text or "").strip()) if t]
+    return bool(tokens) and all(t in _NAME_SUFFIXES for t in tokens)
+
+
+def _strip_annotations(raw):
+    text = re.sub(r"<[^>]*@[^>]*>", " ", raw or "")
+    text = re.sub(r"\S+@\S+", " ", text)
+    text = re.sub(r"\([^)]*\)", " ", text)
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    if "/" in text:
+        before = text.split("/", 1)[0].strip()
+        if before:
+            text = before
+    return re.sub(r"\s+", " ", re.sub(r"[;|]+", " ", text)).strip()
+
+
 def _split_name(full_name, first_name="", last_name=""):
+    full = _clean(full_name)
     first = _clean(first_name)
     last = _clean(last_name)
-    full = _clean(full_name)
-    if not first and full:
-        parts = full.split(None, 1)
-        first = parts[0]
-        if not last and len(parts) > 1:
-            last = parts[1]
+    if full:
+        cleaned = _strip_annotations(full)
+        if cleaned:
+            compact = re.sub(r"\s+\.+$", "", cleaned).strip()
+            if " " not in compact and "," not in compact and ("." in compact or "_" in compact):
+                parts = [
+                    _normalize_word_case(_clean_name_token(p))
+                    for p in re.split(r"[._]+", compact)
+                    if p
+                ]
+                parts = [p for p in parts if re.fullmatch(r"[A-Za-z\u00C0-\u024F]{2,}", p)]
+                if parts:
+                    return full, parts[0], " ".join(parts[1:]) if len(parts) > 1 else ""
+            if "," in cleaned:
+                left_raw, right_raw = [s.strip() for s in cleaned.split(",", 1)]
+                right_raw = right_raw.replace(",", " ").strip()
+                left_tokens = [t for t in left_raw.split() if t]
+                first_left_word = re.sub(r"[^a-z]", "", (left_tokens[0] if left_tokens else "").lower())
+                if (
+                    1 <= len(left_tokens) <= 3
+                    and right_raw
+                    and first_left_word not in _NON_PERSON_COMMA_PREFIXES
+                    and not _looks_like_suffix(right_raw)
+                ):
+                    r_tokens = [t for t in right_raw.split() if t]
+                    while len(r_tokens) > 1 and _is_honorific(r_tokens[0]):
+                        r_tokens.pop(0)
+                    if len(r_tokens) >= 3 and _is_initial(r_tokens[0]) and len(re.sub(r"[^A-Za-z\u00C0-\u024F]", "", _clean_name_token(r_tokens[1]))) >= 2:
+                        p_first = _normalize_word_case(_clean_name_token(r_tokens[1]))
+                    elif r_tokens:
+                        p_first = _normalize_word_case(_clean_name_token(r_tokens[0]))
+                    else:
+                        p_first = ""
+                    p_last = " ".join(
+                        t.upper() if _is_initial(t) else _normalize_word_case(_clean_name_token(t))
+                        for t in left_tokens
+                    ).strip()
+                    if p_first:
+                        return full, p_first, p_last
+            tokens = [t for t in cleaned.replace(",", " ").split() if t and t not in ("-", ".")]
+            while len(tokens) > 1 and _looks_like_suffix(tokens[-1]):
+                tokens.pop()
+            while len(tokens) > 1 and _is_honorific(tokens[0]):
+                tokens.pop(0)
+            if tokens:
+                if len(tokens) >= 3 and _is_initial(tokens[0]) and len(re.sub(r"[^A-Za-z\u00C0-\u024F]", "", _clean_name_token(tokens[1]))) >= 2:
+                    p_first = _normalize_word_case(_clean_name_token(tokens[1]))
+                    rest = tokens[2:]
+                else:
+                    p_first = _normalize_word_case(_clean_name_token(tokens[0]))
+                    rest = tokens[1:]
+                cleaned_rest = [
+                    t.upper() if _is_initial(t) else _normalize_word_case(_clean_name_token(t))
+                    for t in rest
+                ]
+                cleaned_rest = [t for t in cleaned_rest if t]
+                p_last = cleaned_rest[-1] if cleaned_rest else ""
+                if p_first and not _is_honorific(p_first):
+                    return full, p_first, p_last
+        elif "@" in full:
+            return full, "", ""
+    if first and "@" in first:
+        first = ""
+    if last and "@" in last:
+        last = ""
+    if first:
+        first = _normalize_word_case(_clean_name_token(_strip_annotations(first)))
+    if last:
+        last = _normalize_word_case(_clean_name_token(_strip_annotations(last)))
     return full, first, last
 
 

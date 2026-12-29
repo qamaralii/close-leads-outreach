@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { inferFirstNameFromEmail, requestSchema, resolvePreview, validEmail, type Lead } from "../lib/preview";
+import { inferFirstNameFromEmail, parseContactName, requestSchema, resolvePreview, validEmail, type Lead } from "../lib/preview";
 
 const input = { requestId: "ad5eb73e-9e53-4f97-9e41-bc4d59d61c01", leadIds: ["lead_A"], subject: "Hello {{company}}", body: "Hi {{first_name}},\n\nHow are you?" };
 const lead: Lead = { close_lead_id: "lead_A", company_name: "Example", contact_name: "Ada Smith", first_name: "Ada", email: "Ada@example.com" };
@@ -184,4 +184,78 @@ test("duplicated campaign excludes prior sent emails by default and allows inclu
   assert.equal(parsed.sourceCampaignId, sourceId);
   assert.equal(parsed.excludePriorSent, true);
   assert.equal(requestSchema.safeParse({ ...input, sourceCampaignId: "not-a-uuid" }).success, false);
+});
+
+test("parseContactName fixes Outlook Last-comma-First, email-as-name, honorifics, initials, dotted usernames, and casing", () => {
+  // Real Outlook/Close "Last, First" contacts (even when Close saved raw first_name="K," / "Haque,")
+  assert.deepEqual(
+    parseContactName({ contact_name: "K, Preetham", first_name: "K,", last_name: "Preetham", email: "preetham.k@netapp.com" }),
+    { firstName: "Preetham", lastName: "K", fullName: "Preetham K", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "Haque, Syed", first_name: "Haque,", last_name: "Syed", email: "syed.haque@philips.com" }),
+    { firstName: "Syed", lastName: "Haque", fullName: "Syed Haque", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "Gangolli, Asha", first_name: "Gangolli,", last_name: "Asha", email: "asha.gk@netapp.com" }),
+    { firstName: "Asha", lastName: "Gangolli", fullName: "Asha Gangolli", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "Doshi, Rushabh", first_name: "Doshi,", last_name: "Rushabh", email: "rushabh.doshi@unilever.com" }),
+    { firstName: "Rushabh", lastName: "Doshi", fullName: "Rushabh Doshi", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "Kapasi, Jay N.", first_name: "Kapasi,", last_name: "N.", email: "jay.n.kapasi@accenture.com" }),
+    { firstName: "Jay", lastName: "Kapasi", fullName: "Jay N. Kapasi", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "H M, Kantharaj", first_name: "H", last_name: "Kantharaj", email: "kantharaj.hm@philips.com" }),
+    { firstName: "Kantharaj", lastName: "H M", fullName: "Kantharaj H M", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "Sharma1, Seema", first_name: "Sharma1,", last_name: "Seema", email: "seema.sharma1@dell.com" }),
+    { firstName: "Seema", lastName: "Sharma", fullName: "Seema Sharma", inferredFromEmail: false },
+  );
+  assert.deepEqual(
+    parseContactName({ contact_name: "GUJJULA, SHALINI", first_name: "GUJJULA,", last_name: "SHALINI", email: "shalini.gujjula@carrier.com" }),
+    { firstName: "Shalini", lastName: "Gujjula", fullName: "Shalini Gujjula", inferredFromEmail: false },
+  );
+
+  // Preserves intentional mixed case & generational/credential suffixes
+  assert.equal(
+    parseContactName({ contact_name: "McBride, Amanda R.", first_name: "McBride,", last_name: "R.", email: "amanda@example.com" }).lastName,
+    "McBride",
+  );
+  assert.equal(
+    parseContactName({ contact_name: "John Smith, PhD", first_name: "John", last_name: "PhD", email: "john@example.com" }).firstName,
+    "John",
+  );
+
+  // Email stored as contact_name falls back to email-derived name (and rejects generic mailboxes)
+  assert.deepEqual(
+    parseContactName({ contact_name: "harish.sreedasyam@accenture.com", first_name: "harish.sreedasyam@accenture.com", last_name: null, email: "harish.sreedasyam@accenture.com" }),
+    { firstName: "Harish", lastName: null, fullName: "Harish", inferredFromEmail: true },
+  );
+  assert.equal(
+    parseContactName({ contact_name: "usergroups@snowflake.com", first_name: "usergroups@snowflake.com", last_name: null, email: "usergroups@snowflake.com" }).firstName,
+    null,
+  );
+
+  // Honorifics, leading initials, dotted usernames, annotations, and ALL CAPS
+  assert.equal(parseContactName({ contact_name: "Capt. Manoj Kumar Kalamegam", first_name: "Capt.", last_name: "Kalamegam", email: "m@example.com" }).firstName, "Manoj");
+  assert.equal(parseContactName({ contact_name: "K. Radhika Yadav", first_name: "K.", last_name: "Yadav", email: "r@example.com" }).firstName, "Radhika");
+  assert.equal(parseContactName({ contact_name: "K.S. Anish Pillai", first_name: "K.S.", last_name: "Pillai", email: "a@example.com" }).firstName, "Anish");
+  assert.equal(parseContactName({ contact_name: "manoj.kumar .", first_name: "manoj.kumar", last_name: ".", email: "manoj.kumar@example.com" }).firstName, "Manoj");
+  assert.equal(parseContactName({ contact_name: "ritik.chauhan2", first_name: "ritik.chauhan2", last_name: null, email: "ritik.chauhan2@example.com" }).firstName, "Ritik");
+  assert.equal(parseContactName({ contact_name: "PRASAD DIWANJI", first_name: "PRASAD", last_name: "DIWANJI", email: "p@example.com" }).firstName, "Prasad");
+  assert.equal(parseContactName({ contact_name: "PYLON - Suyash", first_name: "PYLON", last_name: "Suyash", email: "s@example.com" }).firstName, "Suyash");
+  assert.equal(parseContactName({ contact_name: "Vinit/ Raghav", first_name: "Vinit/", last_name: "Raghav", email: "v@example.com" }).firstName, "Vinit");
+
+  // End-to-end preview rendering verifies no double comma ("Dear Preetham," instead of "Dear K,,")
+  const preview = resolvePreview(
+    { ...input, leadIds: ["lead_A"], subject: "Hello {{first_name}}", body: "Dear {{first_name}}," },
+    [{ ...lead, contact_name: "K, Preetham", first_name: "K,", last_name: "Preetham", email: "preetham.k@netapp.com" }],
+    new Set(),
+  );
+  assert.equal(preview.recipients[0].rendered_body, "Dear Preetham,");
 });

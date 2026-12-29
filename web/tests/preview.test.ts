@@ -30,6 +30,12 @@ test("first_name falls back from Close name to safe email-derived name while rej
   assert.equal(inferFirstNameFromEmail("shreyas@merisis.in"), "Shreyas");
   assert.equal(inferFirstNameFromEmail("joseph.knarikulam@nsrcel.iimb.ac.in"), "Joseph");
   assert.equal(inferFirstNameFromEmail("rohit23+tag@example.com"), "Rohit");
+  assert.equal(inferFirstNameFromEmail("j.jethanandani@accenture.com"), "J");
+  assert.equal(inferFirstNameFromEmail("k.a.damodaran@accenture.com"), "K");
+  assert.equal(inferFirstNameFromEmail("t-hema@mail.nasscom.in"), "Hema");
+  assert.equal(inferFirstNameFromEmail("dev.prakash@in.bosch.com"), "Dev");
+  assert.equal(inferFirstNameFromEmail("dev@company.com"), null);
+  assert.equal(inferFirstNameFromEmail("e-tdscertificate@hdfcbank.com"), null);
   assert.equal(inferFirstNameFromEmail("corporatenetbanking.automailer@hdfcbank.com"), null);
   assert.equal(inferFirstNameFromEmail("info@company.com"), null);
   assert.equal(inferFirstNameFromEmail("noreply@company.com"), null);
@@ -258,4 +264,16 @@ test("parseContactName fixes Outlook Last-comma-First, email-as-name, honorifics
     new Set(),
   );
   assert.equal(preview.recipients[0].rendered_body, "Dear Preetham,");
+
+  // Already-customized recipient does not block draft edit when a template placeholder is missing
+  const customMap = new Map([["info@example.com", { rendered_subject: "Custom Subject", rendered_body: "Custom Body" }]]);
+  const preserved = resolvePreview(
+    { ...input, leadIds: ["lead_A"], subject: "Hello {{first_name}}", body: "Dear {{first_name}}," },
+    [{ ...lead, contact_name: null, first_name: null, email: "info@example.com" }],
+    new Set(),
+    new Set(),
+    customMap,
+  );
+  assert.equal(preserved.recipients[0].rendered_subject, "Custom Subject");
+  assert.equal(preserved.recipients[0].rendered_body, "Custom Body");
 });

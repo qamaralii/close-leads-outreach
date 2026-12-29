@@ -49,6 +49,7 @@ async function resolveRequest(
   request: z.infer<typeof requestSchema>,
   db: Awaited<ReturnType<typeof requireMember>>["db"],
   userId: string,
+  customizedByEmail?: Map<string, { rendered_subject: string; rendered_body: string }>,
 ) {
   const admin = adminClient();
   const contactKeyBatches = chunk(request.leadIds.filter(id => id.startsWith("ce_")), 200);
@@ -124,7 +125,7 @@ async function resolveRequest(
 
   let resolved;
   if (request.cc.some(address => suppressed.has(address))) return { error: "A CC address is suppressed. Remove it before creating a preview." };
-  try { resolved = resolvePreview(request, leads, suppressed, priorSentEmails); }
+  try { resolved = resolvePreview(request, leads, suppressed, priorSentEmails, customizedByEmail); }
   catch (error) { return { error: error instanceof Error ? error.message : "Preview resolution failed." }; }
   return resolved;
 }
@@ -145,12 +146,22 @@ export async function editCampaign(input: unknown, previewInput: unknown): Promi
     return { error: "Edit ID conflict. Refresh before saving." };
   }
   if (campaign.revision !== parsed.data.revision) return { error: "This draft changed in another tab. Refresh before editing." };
-  const [resolved, customRowsRes] = await Promise.all([
-    resolveRequest(request.data, db, user.id),
-    campaign.is_html && request.data.isHtml
-      ? db.from("campaign_recipients").select("close_lead_id,recipient_email,rendered_body").eq("campaign_id", parsed.data.campaignId).eq("customized", true)
-      : Promise.resolve({ data: null }),
-  ]);
+  const sameFormat = Boolean(campaign.is_html) === Boolean(request.data.isHtml);
+  const customRowsRes = sameFormat
+    ? await db
+        .from("campaign_recipients")
+        .select("close_lead_id,recipient_email,rendered_subject,rendered_body")
+        .eq("campaign_id", parsed.data.campaignId)
+        .eq("customized", true)
+    : { data: null };
+  const customizedByEmail = new Map<string, { rendered_subject: string; rendered_body: string }>();
+  for (const row of customRowsRes.data ?? []) {
+    customizedByEmail.set(row.recipient_email.trim().toLowerCase(), {
+      rendered_subject: row.rendered_subject,
+      rendered_body: row.rendered_body,
+    });
+  }
+  const resolved = await resolveRequest(request.data, db, user.id, customizedByEmail);
   if ("error" in resolved) return resolved;
   if (campaign.is_html && request.data.isHtml) {
     const retained = new Set(resolved.recipients.map(r => `${r.close_lead_id}:${r.recipient_email.trim().toLowerCase()}`));

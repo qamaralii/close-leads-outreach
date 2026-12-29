@@ -83,6 +83,9 @@ const GENERIC_EMAIL_TOKENS = new Set([
   "automailer", "noreply", "no-reply", "donotreply", "mailer", "notifications", "support", "billing",
 ]);
 
+// Names like "dev" are generic only when standalone (e.g. dev@company.com), not when paired with a surname (dev.prakash@).
+const STANDALONE_ONLY_GENERIC = new Set(["dev"]);
+
 export function inferFirstNameFromEmail(email: string | null | undefined): string | null {
   if (!email) return null;
   const trimmed = email.trim();
@@ -91,11 +94,34 @@ export function inferFirstNameFromEmail(email: string | null | undefined): strin
   const local = trimmed.slice(0, at).split("+")[0] ?? "";
   const tokens = local.split(/[._-]+/).filter(Boolean);
   if (!tokens.length) return null;
+  if (tokens.some(token => GENERIC_EMAIL_TOKENS.has(token.toLowerCase()))) return null;
+
+  // Handle contractor/temp prefixes like "t-hema@mail.nasscom.in" -> "Hema".
+  if (/^t-[A-Za-z]{2,25}\d*$/i.test(local) && tokens.length === 2) {
+    const second = tokens[1].replace(/\d+$/, "");
+    if (second.length >= 2 && second.length <= 25 && /^[A-Za-z]+$/.test(second) && !GENERIC_EMAIL_PREFIXES.has(second.toLowerCase())) {
+      return second[0].toUpperCase() + second.slice(1).toLowerCase();
+    }
+  }
+
+  // Handle dot-separated single-letter initials like "j.jethanandani@accenture.com" -> "J".
+  const dotParts = local.split(".").filter(Boolean);
+  if (
+    dotParts.length >= 2 &&
+    /^[A-Za-z]$/.test(dotParts[0]) &&
+    dotParts.slice(1).some(part => /^[A-Za-z]{2,25}(?:-[A-Za-z]{2,25})?\d*$/.test(part))
+  ) {
+    return dotParts[0].toUpperCase();
+  }
+
   const candidate = tokens[0].replace(/\d+$/, "");
   if (candidate.length < 2 || candidate.length > 25 || !/^[A-Za-z]+$/.test(candidate)) return null;
   const lower = candidate.toLowerCase();
-  if (GENERIC_EMAIL_PREFIXES.has(lower)) return null;
-  if (tokens.some(token => GENERIC_EMAIL_TOKENS.has(token.toLowerCase()))) return null;
+  if (STANDALONE_ONLY_GENERIC.has(lower)) {
+    if (tokens.length === 1) return null;
+  } else if (GENERIC_EMAIL_PREFIXES.has(lower)) {
+    return null;
+  }
   return candidate[0].toUpperCase() + candidate.slice(1).toLowerCase();
 }
 
@@ -452,6 +478,7 @@ export function resolvePreview(
   leads: Lead[],
   suppressions: Set<string>,
   priorSentEmails: Set<string> = new Set(),
+  customizedByEmail?: Map<string, { rendered_subject: string; rendered_body: string }>,
 ) {
   const isHtml = Boolean(input.isHtml);
   const inlineAttachmentIds = input.inlineAttachmentIds ?? [];
@@ -497,13 +524,24 @@ export function resolvePreview(
                 : null;
     if (reason) { excluded.push({ close_lead_id: lead?.close_lead_id ?? id, reason }); continue; }
     seen.add(email!.toLowerCase());
+    const customFallback = customizedByEmail?.get(email!.toLowerCase());
     function render(text: string, subject: boolean) {
+      let missingPlaceholder = false;
       const result = text.replace(MERGE_PATTERN, (_, key: MergeVariableKey) => {
         const value = resolveMergeField(lead!, key);
-        if (!value?.trim()) throw Error(`Missing ${key} for ${lead!.contact_name || email || id}. Edit your selection or template.`);
+        if (!value?.trim()) {
+          if (customFallback) {
+            missingPlaceholder = true;
+            return "";
+          }
+          throw Error(`Missing ${key} for ${lead!.contact_name || email || id}. Edit your selection or template.`);
+        }
         const trimmed = value.trim();
         return !subject && isHtml ? escapeHtml(trimmed) : trimmed;
       });
+      if (missingPlaceholder && customFallback) {
+        return subject ? customFallback.rendered_subject : customFallback.rendered_body;
+      }
       if (subject) checkText(result, true);
       else if (isHtml) validateHtmlEmail(result, inlineAttachmentIds);
       else checkText(result, false);

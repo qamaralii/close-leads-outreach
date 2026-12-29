@@ -2,7 +2,8 @@
 
 import { useActionState, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { pageRange } from "@/lib/contact-directory";
+import { pageRange, TABLE_PAGE_SIZES, type TablePageSize } from "@/lib/contact-directory";
+import { hasOpenDialog, isTypingTarget, readStoredPageSize, writeStoredPageSize } from "@/lib/keyboard";
 import { formatCredentialsText, generateStrongPassword, type TeamRole } from "@/lib/team";
 import { inviteMember, resetMemberPassword, sendResetLink, updateMemberAccess, type InviteMemberResult } from "./actions";
 import { Icon } from "../../icons";
@@ -43,6 +44,10 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState<TablePageSize>(TEAM_PAGE_SIZE);
+  const [activeRowIndex, setActiveRowIndex] = useState(-1);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [resetTarget, setResetTarget] = useState<TeamMemberRow | null>(null);
@@ -50,6 +55,10 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
   const [copiedReset, setCopiedReset] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    setPageSize(readStoredPageSize("outreach:pageSize:team", TABLE_PAGE_SIZES, TEAM_PAGE_SIZE));
+  }, []);
 
   useEffect(() => {
     if (inviteState?.ok) {
@@ -70,10 +79,54 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
     });
   }, [members, search, statusFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / TEAM_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
-  const visible = filtered.slice(safePage * TEAM_PAGE_SIZE, safePage * TEAM_PAGE_SIZE + TEAM_PAGE_SIZE);
+  const visible = filtered.slice(safePage * pageSize, safePage * pageSize + pageSize);
   const pages = pageRange(safePage, totalPages);
+
+  useEffect(() => {
+    setActiveRowIndex(-1);
+  }, [safePage, pageSize, search, statusFilter]);
+
+  useEffect(() => {
+    if (activeRowIndex >= 0) rowRefs.current[activeRowIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeRowIndex]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "Escape" && isTypingTarget(event.target)) {
+        (event.target as HTMLElement).blur();
+        return;
+      }
+      if (isTypingTarget(event.target) || hasOpenDialog()) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        searchRef.current?.focus();
+      } else if ((event.key === "ArrowDown" || event.key === "j") && visible.length > 0) {
+        event.preventDefault();
+        setActiveRowIndex(prev => (prev < 0 ? 0 : Math.min(visible.length - 1, prev + 1)));
+      } else if ((event.key === "ArrowUp" || event.key === "k") && visible.length > 0) {
+        event.preventDefault();
+        setActiveRowIndex(prev => (prev <= 0 ? 0 : prev - 1));
+      } else if (event.key === "ArrowRight" && safePage + 1 < totalPages) {
+        event.preventDefault();
+        setPage(safePage + 1);
+      } else if (event.key === "ArrowLeft" && safePage > 0) {
+        event.preventDefault();
+        setPage(safePage - 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [safePage, totalPages, visible.length]);
+
+  function changePageSize(nextRaw: string) {
+    const next = Number(nextRaw) as TablePageSize;
+    writeStoredPageSize("outreach:pageSize:team", next);
+    setPageSize(next);
+    setPage(0);
+  }
 
   async function copy(text: string, onDone: () => void) {
     if (!text) return;
@@ -297,8 +350,9 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
           </div>
           <div className="row">
             <input
+              ref={searchRef}
               type="search"
-              placeholder="Search email…"
+              placeholder="Search email… (/)"
               value={search}
               onChange={e => {
                 setSearch(e.target.value);
@@ -324,7 +378,7 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
           </div>
         </div>
 
-        <div className="table-scroll">
+        <div className="table-scroll table-contained">
           <table>
             <thead>
               <tr>
@@ -337,11 +391,21 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
               </tr>
             </thead>
             <tbody>
-              {visible.map(m => {
+              {visible.map((m, idx) => {
                 const isSelf = m.user_id === currentUserId;
                 const rowBusy = busyId === m.user_id && isPending;
+                const rowClasses = [!m.is_active ? "row-disabled" : "", activeRowIndex === idx ? "row-active" : ""]
+                  .filter(Boolean)
+                  .join(" ");
                 return (
-                  <tr key={m.user_id} className={!m.is_active ? "row-disabled" : undefined}>
+                  <tr
+                    key={m.user_id}
+                    ref={el => {
+                      rowRefs.current[idx] = el;
+                    }}
+                    className={rowClasses || undefined}
+                    onMouseEnter={() => setActiveRowIndex(idx)}
+                  >
                     <td>
                       <div className="who-cell">
                         <span className="avatar" style={{ width: 30, height: 30, fontSize: 12 }}>
@@ -444,43 +508,56 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
           </table>
         </div>
 
-        {totalPages > 1 && (
-          <div className="pagination">
-            <span>
-              Showing {filtered.length} accounts · Page {safePage + 1} of {totalPages}
-            </span>
-            <nav className="pagination-pages" aria-label="Team pages">
-              <button type="button" className="secondary" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
-                Previous
-              </button>
-              {pages.map((entry, idx) =>
-                entry === "ellipsis" ? (
-                  <span key={`e-${idx}`} className="page-ellipsis" aria-hidden="true">
-                    …
-                  </span>
-                ) : (
-                  <button
-                    key={entry}
-                    type="button"
-                    className={entry === safePage ? "page-current" : "secondary"}
-                    aria-current={entry === safePage ? "page" : undefined}
-                    onClick={() => setPage(entry)}
-                  >
-                    {entry + 1}
-                  </button>
-                ),
-              )}
-              <button
-                type="button"
-                className="secondary"
-                disabled={safePage + 1 >= totalPages}
-                onClick={() => setPage(safePage + 1)}
-              >
-                Next
-              </button>
-            </nav>
+        <div className="pagination">
+          <span>
+            Showing {filtered.length} accounts · Page {safePage + 1} of {totalPages}
+          </span>
+          <div className="pagination-controls">
+            <div className="page-size-picker">
+              <span>Rows</span>
+              <SelectMenu
+                ariaLabel="Team accounts per page"
+                compact
+                align="right"
+                value={String(pageSize)}
+                onChange={changePageSize}
+                options={TABLE_PAGE_SIZES.map(n => ({ value: String(n), label: String(n) }))}
+              />
+            </div>
+            {totalPages > 1 && (
+              <nav className="pagination-pages" aria-label="Team pages">
+                <button type="button" className="secondary" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
+                  Previous
+                </button>
+                {pages.map((entry, idx) =>
+                  entry === "ellipsis" ? (
+                    <span key={`e-${idx}`} className="page-ellipsis" aria-hidden="true">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={entry}
+                      type="button"
+                      className={entry === safePage ? "page-current" : "secondary"}
+                      aria-current={entry === safePage ? "page" : undefined}
+                      onClick={() => setPage(entry)}
+                    >
+                      {entry + 1}
+                    </button>
+                  ),
+                )}
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={safePage + 1 >= totalPages}
+                  onClick={() => setPage(safePage + 1)}
+                >
+                  Next
+                </button>
+              </nav>
+            )}
           </div>
-        )}
+        </div>
       </section>
 
       {resetTarget && (

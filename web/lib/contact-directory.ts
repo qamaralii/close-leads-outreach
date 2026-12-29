@@ -1,6 +1,19 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const CONTACT_PAGE_SIZE = 6;
+export const TABLE_PAGE_SIZES = [6, 10, 25, 50, 100] as const;
+export type TablePageSize = (typeof TABLE_PAGE_SIZES)[number];
+export const REVIEW_PAGE_SIZES = [8, 25, 50, 100] as const;
+export type ReviewPageSize = (typeof REVIEW_PAGE_SIZES)[number];
+
+export function parsePageSize<T extends number>(
+  raw: string | number | null | undefined,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  const num = typeof raw === "number" ? raw : Number(raw ?? "");
+  return (allowed as readonly number[]).includes(num) ? (num as T) : fallback;
+}
 export const MAX_BULK_SELECT = 1000;
 export const contactSortColumns = { name: "name_sort", company: "company_sort", created: "close_created_at" } as const;
 export type ContactSort = keyof typeof contactSortColumns;
@@ -313,6 +326,7 @@ function baseDirectorySource(
 export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParams) {
   const raw = Number(params.get("page") ?? 0);
   const page = Number.isSafeInteger(raw) && raw >= 0 ? Math.min(raw, 10000) : 0;
+  const pageSize = parsePageSize(params.get("limit"), TABLE_PAGE_SIZES, CONTACT_PAGE_SIZE);
   const { column, ascending } = resolveOrdering(params);
   const filters = parseContactFilters(params);
   const excludeCampaignId = parseExcludeCampaignId(params);
@@ -324,7 +338,7 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
   return query
     .order(column, { ascending, nullsFirst: false })
     .order("contact_key", { ascending: true })
-    .range(page * CONTACT_PAGE_SIZE, page * CONTACT_PAGE_SIZE + CONTACT_PAGE_SIZE - 1);
+    .range(page * pageSize, page * pageSize + pageSize - 1);
 }
 
 export function contactSelectionQuery(db: SupabaseClient, params: URLSearchParams) {

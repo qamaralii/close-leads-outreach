@@ -1,12 +1,15 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { editMessage } from "../../actions";
 import { RecipientDeliveryEditor } from "./delivery-editor";
 import { HtmlPreview } from "../../html-preview";
 import { Icon } from "../../icons";
+import { SelectMenu } from "../../select-menu";
+import { REVIEW_PAGE_SIZES, type ReviewPageSize } from "@/lib/contact-directory";
+import { hasOpenDialog, isTypingTarget, readStoredPageSize, writeStoredPageSize } from "@/lib/keyboard";
 import { effectiveDelivery, formatFileSize, type Attachment, type Delivery } from "@/lib/delivery";
 import { analyzeHtmlCompatibility, buildInlineImgTag, MAX_HTML_BODY_LENGTH, MAX_PLAIN_BODY_LENGTH } from "@/lib/html-email";
 
@@ -36,6 +39,17 @@ export type RecipientRecord = {
   attachment_ids_override?: string[] | null;
 };
 
+const REVIEW_STORAGE_KEY = "outreach:pageSize:review";
+
+function reviewPageHref(campaignId: string, page: number, limit: ReviewPageSize, focusLast = false) {
+  const params = new URLSearchParams();
+  if (page > 0) params.set("page", String(page));
+  if (limit !== 8) params.set("limit", String(limit));
+  if (focusLast) params.set("focus", "last");
+  const qs = params.toString();
+  return qs ? `/campaigns/${campaignId}?${qs}` : `/campaigns/${campaignId}`;
+}
+
 export function RecipientWorkbench({
   recipients,
   campaignId,
@@ -46,6 +60,9 @@ export function RecipientWorkbench({
   files,
   inlineFiles,
   page,
+  pageSize,
+  hasExplicitLimit,
+  initialFocusLast = false,
   totalPages,
   totalRecipients,
 }: {
@@ -58,13 +75,37 @@ export function RecipientWorkbench({
   files: Attachment[];
   inlineFiles: Attachment[];
   page: number;
+  pageSize: ReviewPageSize;
+  hasExplicitLimit: boolean;
+  initialFocusLast?: boolean;
   totalPages: number;
   totalRecipients: number;
 }) {
+  const router = useRouter();
   const { editing, setEditing } = useReview();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [selectedId, setSelectedId] = useState(recipients[0]?.id ?? "");
+  const [selectedId, setSelectedId] = useState(
+    (initialFocusLast ? recipients[recipients.length - 1]?.id : recipients[0]?.id) ?? "",
+  );
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const railItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (hasExplicitLimit) {
+      writeStoredPageSize(REVIEW_STORAGE_KEY, pageSize);
+      return;
+    }
+    const stored = readStoredPageSize(REVIEW_STORAGE_KEY, REVIEW_PAGE_SIZES, 8);
+    if (stored !== pageSize) {
+      router.replace(reviewPageHref(campaignId, 0, stored));
+    }
+  }, [campaignId, hasExplicitLimit, pageSize, router]);
+
+  useEffect(() => {
+    const target = initialFocusLast ? recipients[recipients.length - 1]?.id : recipients[0]?.id;
+    if (target) setSelectedId(target);
+  }, [page, pageSize, initialFocusLast, recipients]);
 
   const statuses = useMemo(() => [...new Set(recipients.map(r => r.status))], [recipients]);
   const hasCustomized = useMemo(() => recipients.some(r => r.customized), [recipients]);
@@ -89,9 +130,85 @@ export function RecipientWorkbench({
   const activeIndex = filtered.findIndex(r => r.id === selectedId);
   const active = (activeIndex >= 0 ? filtered[activeIndex] : filtered[0]) ?? null;
 
+  useEffect(() => {
+    if (active?.id) {
+      railItemRefs.current[active.id]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [active?.id]);
+
   function selectRecipient(id: string) {
     if (editing && editing !== id) setEditing(null);
     setSelectedId(id);
+  }
+
+  function stepNext() {
+    if (activeIndex >= 0 && activeIndex < filtered.length - 1) {
+      selectRecipient(filtered[activeIndex + 1].id);
+    } else if (!query.trim() && statusFilter === "all" && page + 1 < totalPages) {
+      if (editing) setEditing(null);
+      router.push(reviewPageHref(campaignId, page + 1, pageSize, false));
+    }
+  }
+
+  function stepPrev() {
+    if (activeIndex > 0) {
+      selectRecipient(filtered[activeIndex - 1].id);
+    } else if (!query.trim() && statusFilter === "all" && page > 0) {
+      if (editing) setEditing(null);
+      router.push(reviewPageHref(campaignId, page - 1, pageSize, true));
+    }
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      if (event.key === "Escape") {
+        if (isTypingTarget(event.target)) {
+          (event.target as HTMLElement).blur();
+          return;
+        }
+        if (editing && !hasOpenDialog()) {
+          event.preventDefault();
+          setEditing(null);
+        }
+        return;
+      }
+
+      if (isTypingTarget(event.target) || hasOpenDialog()) return;
+
+      const key = event.key;
+      if (key === "/") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (key === "ArrowDown" || key === "j") {
+        event.preventDefault();
+        stepNext();
+      } else if (key === "ArrowUp" || key === "k") {
+        event.preventDefault();
+        stepPrev();
+      } else if (key === "ArrowRight" && page + 1 < totalPages) {
+        event.preventDefault();
+        if (editing) setEditing(null);
+        router.push(reviewPageHref(campaignId, page + 1, pageSize, false));
+      } else if (key === "ArrowLeft" && page > 0) {
+        event.preventDefault();
+        if (editing) setEditing(null);
+        router.push(reviewPageHref(campaignId, page - 1, pageSize, false));
+      } else if ((key === "e" || key === "E") && draft && active && !editing) {
+        event.preventDefault();
+        setEditing(active.id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, activeIndex, campaignId, draft, editing, filtered, page, pageSize, query, statusFilter, totalPages]);
+
+  function changePageSize(nextRaw: string) {
+    const next = Number(nextRaw) as ReviewPageSize;
+    writeStoredPageSize(REVIEW_STORAGE_KEY, next);
+    router.push(reviewPageHref(campaignId, 0, next));
   }
 
   return (
@@ -107,9 +224,10 @@ export function RecipientWorkbench({
             </span>
           </div>
           <input
+            ref={searchInputRef}
             type="search"
             className="rail-search"
-            placeholder="Filter recipients…"
+            placeholder="Filter recipients… (/)"
             value={query}
             onChange={e => setQuery(e.target.value)}
           />
@@ -156,6 +274,9 @@ export function RecipientWorkbench({
             {filtered.map(r => (
               <li key={r.id}>
                 <button
+                  ref={el => {
+                    railItemRefs.current[r.id] = el;
+                  }}
                   type="button"
                   className={`rail-item${active?.id === r.id ? " active" : ""}`}
                   aria-current={active?.id === r.id ? "true" : undefined}
@@ -177,9 +298,10 @@ export function RecipientWorkbench({
           <button
             type="button"
             className="secondary small"
-            disabled={activeIndex <= 0}
-            onClick={() => activeIndex > 0 && selectRecipient(filtered[activeIndex - 1].id)}
+            disabled={activeIndex <= 0 && (page === 0 || Boolean(query.trim()) || statusFilter !== "all")}
+            onClick={stepPrev}
             aria-label="Previous recipient"
+            title="Previous recipient (↑)"
           >
             <Icon name="chevronLeft" size={14} />
           </button>
@@ -190,37 +312,55 @@ export function RecipientWorkbench({
           <button
             type="button"
             className="secondary small"
-            disabled={activeIndex < 0 || activeIndex >= filtered.length - 1}
-            onClick={() => activeIndex < filtered.length - 1 && selectRecipient(filtered[activeIndex + 1].id)}
+            disabled={
+              activeIndex < 0 ||
+              (activeIndex >= filtered.length - 1 && (page + 1 >= totalPages || Boolean(query.trim()) || statusFilter !== "all"))
+            }
+            onClick={stepNext}
             aria-label="Next recipient"
+            title="Next recipient (↓)"
           >
             <Icon name="chevronRight" size={14} />
           </button>
         </div>
 
-        {totalPages > 1 && (
-          <div className="rail-foot" style={{ borderTop: "1px solid var(--border)" }}>
-            {page > 0 ? (
-              <Link className="button secondary small" href={`?page=${page - 1}`}>
-                Prev page
+        <div className="rail-foot" style={{ borderTop: "1px solid var(--border)" }}>
+          {totalPages > 1 ? (
+            page > 0 ? (
+              <Link className="button secondary small" href={reviewPageHref(campaignId, page - 1, pageSize)}>
+                Prev
               </Link>
             ) : (
               <span className="button secondary small disabled" aria-disabled="true">
-                Prev page
+                Prev
               </span>
-            )}
+            )
+          ) : (
             <small>{totalRecipients.toLocaleString()} total</small>
-            {page + 1 < totalPages ? (
-              <Link className="button secondary small" href={`?page=${page + 1}`}>
-                Next page
+          )}
+          <div className="page-size-picker">
+            <SelectMenu
+              ariaLabel="Recipients per page"
+              compact
+              value={String(pageSize)}
+              onChange={changePageSize}
+              options={REVIEW_PAGE_SIZES.map(n => ({ value: String(n), label: `${n}/pg` }))}
+            />
+          </div>
+          {totalPages > 1 ? (
+            page + 1 < totalPages ? (
+              <Link className="button secondary small" href={reviewPageHref(campaignId, page + 1, pageSize)}>
+                Next
               </Link>
             ) : (
               <span className="button secondary small disabled" aria-disabled="true">
-                Next page
+                Next
               </span>
-            )}
-          </div>
-        )}
+            )
+          ) : (
+            <small className="muted">↑/↓</small>
+          )}
+        </div>
       </aside>
 
       {/* Right Full-Height Email Stage */}
@@ -289,6 +429,22 @@ function RecipientStage({
     [isHtml, editingMessage, body, r.rendered_body, inlineFiles],
   );
 
+  const saveRef = useRef<(reset: boolean) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    if (!editingMessage) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        if (!pending && subject.trim() && body.trim() && !hasOpenDialog()) {
+          event.preventDefault();
+          void saveRef.current(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingMessage, pending, subject, body]);
+
   async function save(reset: boolean) {
     const token = (reset ? resetId : editId) || crypto.randomUUID();
     if (reset) {
@@ -325,6 +481,7 @@ function RecipientStage({
       }
     }
   }
+  saveRef.current = save;
 
   return (
     <article className="email-stage">

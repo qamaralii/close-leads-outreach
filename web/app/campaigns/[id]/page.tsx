@@ -11,21 +11,22 @@ import { formatSchedule } from "@/lib/scheduling";
 import { loadAttachments } from "@/lib/attachments";
 import { formatFileSize, type Attachment, type Delivery } from "@/lib/delivery";
 import { mediaFormatBadge } from "@/lib/html-email";
-
-const RECIPIENT_PAGE_SIZE = 8;
+import { parsePageSize, REVIEW_PAGE_SIZES } from "@/lib/contact-directory";
 
 export default async function Page({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; limit?: string; focus?: string }>;
 }) {
   const { db, user, isAdmin } = await requireMember();
   const [{ id }, query] = await Promise.all([params, searchParams]);
   if (!z.uuid().safeParse(id).success) notFound();
   const raw = Number(query.page ?? 0),
     page = Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
+  const pageSize = parsePageSize(query.limit, REVIEW_PAGE_SIZES, 8);
+  const focusLast = query.focus === "last";
 
   const [campaignRes, connectionRes, recipientsRes] = await Promise.all([
     db
@@ -46,7 +47,7 @@ export default async function Page({
       .select("id,recipient_email,rendered_subject,rendered_body,status,error,customized,cc_override,attachment_ids_override")
       .eq("campaign_id", id)
       .order("id")
-      .range(page * RECIPIENT_PAGE_SIZE, page * RECIPIENT_PAGE_SIZE + RECIPIENT_PAGE_SIZE - 1),
+      .range(page * pageSize, page * pageSize + pageSize - 1),
   ]);
 
   const { data: campaign, error } = campaignRes;
@@ -59,8 +60,12 @@ export default async function Page({
     connection.composio_connected_account_id === campaign.sender_account_snapshot &&
     connection.mailbox_email.trim().toLowerCase() === campaign.sender_mailbox_snapshot.trim().toLowerCase();
 
-  const totalPages = Math.max(1, Math.ceil(campaign.expected_recipient_count / RECIPIENT_PAGE_SIZE));
-  if (page >= totalPages) redirect(`/campaigns/${id}?page=${totalPages - 1}`);
+  const totalPages = Math.max(1, Math.ceil(campaign.expected_recipient_count / pageSize));
+  if (page >= totalPages) {
+    const params = new URLSearchParams({ page: String(totalPages - 1) });
+    if (pageSize !== 8) params.set("limit", String(pageSize));
+    redirect(`/campaigns/${id}?${params}`);
+  }
 
   const { data: recipients, error: recipientsError } = recipientsRes;
   const defaults: Delivery = {
@@ -336,6 +341,9 @@ export default async function Page({
             files={files}
             inlineFiles={inlineFiles}
             page={page}
+            pageSize={pageSize}
+            hasExplicitLimit={Boolean(query.limit)}
+            initialFocusLast={focusLast}
             totalPages={totalPages}
             totalRecipients={campaign.expected_recipient_count}
           />

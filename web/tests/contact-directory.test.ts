@@ -4,13 +4,17 @@ import { createClient } from "@supabase/supabase-js";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import {
+  CONTACT_PAGE_SIZE,
   contactDirectoryQuery,
   contactSelectionQuery,
   countActiveFilters,
   EMPTY_CONTACT_FILTERS,
   pageRange,
   parseContactFilters,
+  parsePageSize,
+  REVIEW_PAGE_SIZES,
   serializeContactFilters,
+  TABLE_PAGE_SIZES,
 } from "../lib/contact-directory";
 import { summarizePriorRecipients } from "../lib/prior-recipients";
 
@@ -176,6 +180,16 @@ test("composable Close filters serialize, parse, and translate to PostgREST dire
   assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_only_campaign");
   assert.equal(requested?.searchParams.get("limit"), "1000");
   assert.match(requested!.searchParams.get("select")!, /company_sort/);
+
+  // Allowlisted limit parameter up to 100 rows per page; invalid limits clamp back to default
+  await contactDirectoryQuery(db, new URLSearchParams({ page: "1", limit: "100" }));
+  assert.equal(requested?.searchParams.get("limit"), "100");
+  assert.equal(requested?.searchParams.get("offset"), "100");
+  await contactDirectoryQuery(db, new URLSearchParams({ page: "1", limit: "500" }));
+  assert.equal(requested?.searchParams.get("limit"), String(CONTACT_PAGE_SIZE));
+  assert.equal(parsePageSize("50", TABLE_PAGE_SIZES, 6), 50);
+  assert.equal(parsePageSize("999", TABLE_PAGE_SIZES, 6), 6);
+  assert.equal(parsePageSize("100", REVIEW_PAGE_SIZES, 8), 100);
 });
 
 test("summarizePriorRecipients numbers waves chronologically, deduplicates by email, and tracks repeat sends", () => {

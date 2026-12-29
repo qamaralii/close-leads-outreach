@@ -134,6 +134,9 @@ export function ContactFilterBar({
   onChangeSort,
   onChangeDirection,
   onClearAll,
+  searchInputRef,
+  expanded: controlledExpanded,
+  onExpandedChange,
 }: {
   filters: ContactFilters;
   facets: DirectoryFacets | null;
@@ -143,8 +146,17 @@ export function ContactFilterBar({
   onChangeSort: (next: ContactSort) => void;
   onChangeDirection: (next: SortDirection) => void;
   onClearAll: () => void;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  expanded?: boolean;
+  onExpandedChange?: (next: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? internalExpanded;
+  const setExpanded = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(expanded) : next;
+    if (onExpandedChange) onExpandedChange(resolved);
+    else setInternalExpanded(resolved);
+  };
   const f = facets ?? EMPTY_DIRECTORY_FACETS;
 
   const setMulti = (key: MultiKey, values: string[]) => {
@@ -211,8 +223,9 @@ export function ContactFilterBar({
         <label className="search-field">
           Search contacts
           <input
+            ref={searchInputRef}
             type="search"
-            placeholder="Search by name, company, email, or title"
+            placeholder="Search by name, company, email, or title (/)"
             value={filters.q}
             onChange={e => onChangeFilters({ ...filters, q: e.target.value })}
           />

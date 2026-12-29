@@ -2,6 +2,7 @@ import Link from "next/link";
 import { IntugleLogo, IntugleMark } from "./brand";
 import { NavLinks, type NavLink } from "./nav-links";
 import { UserMenu } from "./user-menu";
+import { ShortcutsController } from "./shortcuts-modal";
 import { Icon } from "./icons";
 
 export type Crumb = { label: string; href?: string };
@@ -71,8 +72,9 @@ export function AppShell({
                 </nav>
               ) : null}
               <span className="topbar-spacer" />
+              <ShortcutsController />
               {!hideNewButton && (
-                <Link href="/compose" className="button small">
+                <Link href="/compose" className="button small" title="New campaign (N or Alt+N)">
                   <Icon name="plus" size={15} />
                   <span>New campaign</span>
                 </Link>

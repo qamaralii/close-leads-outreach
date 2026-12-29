@@ -1,31 +1,76 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireMember } from "@/lib/auth";
-import { pageRange } from "@/lib/contact-directory";
+import { parsePageSize, TABLE_PAGE_SIZES } from "@/lib/contact-directory";
 import { AppShell } from "./shell";
 import { Icon } from "./icons";
 import { formatSchedule } from "@/lib/scheduling";
-import { DeleteDraftButton, DuplicateCampaignButton } from "./campaign-actions";
+import {
+  CampaignsTable,
+  type CampaignFormatFilter,
+  type CampaignListRow,
+  type CampaignSortOption,
+  type CampaignStatusFilter,
+} from "./campaigns-table";
 
 export const dynamic = "force-dynamic";
 
-const PAGE_SIZE = 6;
+function parseStatus(raw: string | undefined): CampaignStatusFilter {
+  return raw === "draft" || raw === "scheduled" || raw === "submitted" ? raw : "all";
+}
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
+function parseFormat(raw: string | undefined): CampaignFormatFilter {
+  return raw === "html" || raw === "plain" ? raw : "all";
+}
+
+function parseSort(raw: string | undefined): CampaignSortOption {
+  return raw === "oldest" || raw === "recipients" || raw === "subject" ? raw : "newest";
+}
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{
+    page?: string;
+    limit?: string;
+    q?: string;
+    status?: string;
+    format?: string;
+    sort?: string;
+  }>;
+}) {
   const [{ user, db, isAdmin }, query] = await Promise.all([requireMember(), searchParams]);
   const raw = Number(query.page ?? 1);
   const pageNum = Number.isSafeInteger(raw) && raw >= 1 ? Math.min(raw, 10000) : 1;
+  const pageSize = parsePageSize(query.limit, TABLE_PAGE_SIZES, 6);
+  const statusFilter = parseStatus(query.status);
+  const formatFilter = parseFormat(query.format);
+  const sortOption = parseSort(query.sort);
+  const searchRaw = (query.q ?? "").trim().slice(0, 100);
+  const searchSanitized = searchRaw.replace(/[%_,().\\]/g, " ").trim();
   const pageIndex = pageNum - 1;
+  const hasFilters = Boolean(searchSanitized || statusFilter !== "all" || formatFilter !== "all");
 
-  const [campaignsRes, draftsRes, activeRes, connectionRes] = await Promise.all([
-    db
-      .from("campaigns")
-      .select("id,request_id,status,is_html,subject_template,expected_recipient_count,created_at,scheduled_at,timezone", {
-        count: "exact",
-      })
-      .eq("created_by", user.id)
-      .order("created_at", { ascending: false })
-      .range(pageIndex * PAGE_SIZE, pageIndex * PAGE_SIZE + PAGE_SIZE - 1),
+  let listQuery = db
+    .from("campaigns")
+    .select("id,request_id,status,is_html,subject_template,expected_recipient_count,created_at,scheduled_at,timezone", {
+      count: "exact",
+    })
+    .eq("created_by", user.id);
+
+  if (statusFilter !== "all") listQuery = listQuery.eq("status", statusFilter);
+  if (formatFilter === "html") listQuery = listQuery.eq("is_html", true);
+  else if (formatFilter === "plain") listQuery = listQuery.eq("is_html", false);
+  if (searchSanitized) listQuery = listQuery.ilike("subject_template", `%${searchSanitized}%`);
+
+  if (sortOption === "oldest") listQuery = listQuery.order("created_at", { ascending: true });
+  else if (sortOption === "recipients") listQuery = listQuery.order("expected_recipient_count", { ascending: false }).order("created_at", { ascending: false });
+  else if (sortOption === "subject") listQuery = listQuery.order("subject_template", { ascending: true }).order("created_at", { ascending: false });
+  else listQuery = listQuery.order("created_at", { ascending: false });
+
+  const [campaignsRes, totalAllRes, draftsRes, activeRes, connectionRes] = await Promise.all([
+    listQuery.range(pageIndex * pageSize, pageIndex * pageSize + pageSize - 1),
+    db.from("campaigns").select("id", { count: "exact", head: true }).eq("created_by", user.id),
     db.from("campaigns").select("id", { count: "exact", head: true }).eq("created_by", user.id).eq("status", "draft"),
     db
       .from("campaigns")
@@ -36,17 +81,39 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
   ]);
 
   const { data: campaigns, count, error } = campaignsRes;
-  const totalCampaigns = count ?? campaigns?.length ?? 0;
-  const totalPages = Math.max(1, Math.ceil(totalCampaigns / PAGE_SIZE));
-  if (pageNum > totalPages) redirect(totalPages > 1 ? `/?page=${totalPages}` : "/");
+  const matchingCount = count ?? campaigns?.length ?? 0;
+  const totalAll = totalAllRes.count ?? matchingCount;
+  const totalPages = Math.max(1, Math.ceil(matchingCount / pageSize));
+  if (pageNum > totalPages) {
+    const params = new URLSearchParams();
+    if (totalPages > 1) params.set("page", String(totalPages));
+    if (pageSize !== 6) params.set("limit", String(pageSize));
+    if (searchRaw) params.set("q", searchRaw);
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    if (formatFilter !== "all") params.set("format", formatFilter);
+    if (sortOption !== "newest") params.set("sort", sortOption);
+    const qs = params.toString();
+    redirect(qs ? `/?${qs}` : "/");
+  }
 
   const drafts = draftsRes.count ?? 0;
   const active = activeRes.count ?? 0;
   const connection = connectionRes.data;
   const outlookActive = connection?.status === "active";
-  const pages = pageRange(pageIndex, totalPages);
-  const startRow = totalCampaigns === 0 ? 0 : pageIndex * PAGE_SIZE + 1;
-  const endRow = Math.min(totalCampaigns, pageIndex * PAGE_SIZE + (campaigns?.length ?? 0));
+  const startRow = matchingCount === 0 ? 0 : pageIndex * pageSize + 1;
+  const endRow = Math.min(matchingCount, pageIndex * pageSize + (campaigns?.length ?? 0));
+
+  const rows: CampaignListRow[] = (campaigns ?? []).map(c => ({
+    id: c.id,
+    status: c.status,
+    is_html: Boolean(c.is_html),
+    subject_template: c.subject_template,
+    expected_recipient_count: c.expected_recipient_count,
+    created_at: c.created_at,
+    scheduled_at: c.scheduled_at,
+    timezone: c.timezone,
+    scheduled_label: c.scheduled_at && c.timezone ? formatSchedule(c.scheduled_at, c.timezone) : null,
+  }));
 
   return (
     <AppShell
@@ -68,32 +135,32 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
       </div>
 
       <div className="kpis">
-        <div className="kpi">
+        <Link className="kpi" href={pageSize !== 6 ? `/?limit=${pageSize}` : "/"}>
           <span className="ic n">
             <Icon name="send" />
           </span>
           <span className="kpi-label">Total campaigns</span>
-          <strong className="kpi-val">{totalCampaigns.toLocaleString()}</strong>
+          <strong className="kpi-val">{totalAll.toLocaleString()}</strong>
           <span className="kpi-sub">All time</span>
-        </div>
+        </Link>
 
-        <div className="kpi">
+        <Link className="kpi" href={pageSize !== 6 ? `/?status=draft&limit=${pageSize}` : "/?status=draft"}>
           <span className={`ic ${drafts > 0 ? "wait" : "n"}`}>
             <Icon name="edit" />
           </span>
           <span className="kpi-label">Drafts to review</span>
           <strong className="kpi-val">{drafts.toLocaleString()}</strong>
-          <span className="kpi-sub">{drafts > 0 ? "Waiting for confirmation" : "All caught up"}</span>
-        </div>
+          <span className="kpi-sub">{drafts > 0 ? "Click to filter drafts" : "All caught up"}</span>
+        </Link>
 
-        <div className="kpi">
+        <Link className="kpi" href={pageSize !== 6 ? `/?status=submitted&limit=${pageSize}` : "/?status=submitted"}>
           <span className={`ic ${active > 0 ? "ok" : "n"}`}>
             <Icon name="circleCheck" />
           </span>
           <span className="kpi-label">Active sends</span>
           <strong className="kpi-val">{active.toLocaleString()}</strong>
           <span className="kpi-sub">Scheduled or submitted</span>
-        </div>
+        </Link>
 
         <Link className="kpi" href="/settings/outlook">
           <span className={`ic ${outlookActive ? "ok" : "wait"}`}>
@@ -114,11 +181,15 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
         <div className="panel-title">
           <div>
             <h2>Recent campaigns</h2>
-            <p>Click any campaign to inspect personalized messages, manage schedules, or check outcomes.</p>
+            <p>Click any campaign or press ↑/↓ + Enter to open, D to duplicate, / to search, or N for new.</p>
           </div>
-          {totalCampaigns > 0 && (
+          {totalAll > 0 && (
             <span className="tag">
-              Showing {startRow.toLocaleString()}–{endRow.toLocaleString()} of {totalCampaigns.toLocaleString()}
+              {matchingCount === 0
+                ? "0 matching"
+                : hasFilters
+                  ? `Showing ${startRow.toLocaleString()}–${endRow.toLocaleString()} of ${matchingCount.toLocaleString()} matching`
+                  : `Showing ${startRow.toLocaleString()}–${endRow.toLocaleString()} of ${totalAll.toLocaleString()}`}
             </span>
           )}
         </div>
@@ -127,76 +198,20 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
             Could not load campaigns.
           </p>
         )}
-        {!!campaigns?.length && (
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Recent campaigns">
-            <table>
-              <thead>
-                <tr>
-                  <th>Campaign</th>
-                  <th>Format</th>
-                  <th>Status</th>
-                  <th className="num">Recipients</th>
-                  <th>Scheduled start</th>
-                  <th className="num">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {campaigns.map(c => (
-                  <tr key={c.id} className="clickable">
-                    <td className="campaign-subject">
-                      <Link
-                        href={
-                          c.status === "draft" && c.expected_recipient_count === 0
-                            ? `/campaigns/${c.id}/edit`
-                            : `/campaigns/${c.id}`
-                        }
-                      >
-                        {c.subject_template}
-                      </Link>
-                      <small>
-                        Created{" "}
-                        {new Date(c.created_at).toLocaleDateString(undefined, {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                        })}
-                        {c.status === "draft" && c.expected_recipient_count === 0 ? " · Needs recipients" : ""}
-                      </small>
-                    </td>
-                    <td>
-                      <span className={`tag${c.is_html ? " tag-brand" : ""}`}>{c.is_html ? "HTML" : "Plain"}</span>
-                    </td>
-                    <td>
-                      <span className={`badge badge-${c.status}`}>{c.status}</span>
-                    </td>
-                    <td className="num">
-                      <strong>{c.expected_recipient_count.toLocaleString()}</strong>
-                    </td>
-                    <td>
-                      {c.scheduled_at && c.timezone ? (
-                        <>
-                          <span>{formatSchedule(c.scheduled_at, c.timezone)}</span>
-                          <small className="contact-email">{c.timezone.replaceAll("_", " ")}</small>
-                        </>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                    <td className="num">
-                      <div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
-                        <DuplicateCampaignButton campaignId={c.id} compact />
-                        {c.status === "draft" && (
-                          <DeleteDraftButton campaignId={c.id} subject={c.subject_template} compact />
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {totalAll > 0 && (
+          <CampaignsTable
+            campaigns={rows}
+            pageNum={pageNum}
+            pageSize={pageSize}
+            hasExplicitLimit={Boolean(query.limit)}
+            totalCampaigns={matchingCount}
+            initialSearch={searchRaw}
+            statusFilter={statusFilter}
+            formatFilter={formatFilter}
+            sortOption={sortOption}
+          />
         )}
-        {!campaigns?.length && !error && (
+        {totalAll === 0 && !error && (
           <div className="empty-state">
             <h2>Start your first outreach campaign</h2>
             <p>Select contacts from Close, craft a plain-text or rich HTML email, and review every recipient before sending.</p>
@@ -204,57 +219,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
               <Icon name="plus" size={16} />
               Create a campaign
             </Link>
-          </div>
-        )}
-        {totalPages > 1 ? (
-          <div className="pagination">
-            <span>
-              Page {pageNum} of {totalPages} · Submitted means accepted by Microsoft Graph
-            </span>
-            <nav className="pagination-pages" aria-label="Campaign pages">
-              {pageNum > 1 ? (
-                <Link className="button secondary" href={pageNum === 2 ? "/" : `/?page=${pageNum - 1}`}>
-                  Previous
-                </Link>
-              ) : (
-                <span className="button secondary disabled" aria-disabled="true">
-                  Previous
-                </span>
-              )}
-              {pages.map((entry, idx) =>
-                entry === "ellipsis" ? (
-                  <span key={`e-${idx}`} className="page-ellipsis" aria-hidden="true">
-                    …
-                  </span>
-                ) : entry === pageIndex ? (
-                  <span key={entry} className="button page-current" aria-current="page">
-                    {entry + 1}
-                  </span>
-                ) : (
-                  <Link
-                    key={entry}
-                    className="button secondary"
-                    href={entry === 0 ? "/" : `/?page=${entry + 1}`}
-                    aria-label={`Page ${entry + 1}`}
-                  >
-                    {entry + 1}
-                  </Link>
-                ),
-              )}
-              {pageNum < totalPages ? (
-                <Link className="button secondary" href={`/?page=${pageNum + 1}`}>
-                  Next
-                </Link>
-              ) : (
-                <span className="button secondary disabled" aria-disabled="true">
-                  Next
-                </span>
-              )}
-            </nav>
-          </div>
-        ) : (
-          <div className="panel-footer">
-            Submitted means accepted by Microsoft Graph; open a campaign for recipient-level status.
           </div>
         )}
       </section>

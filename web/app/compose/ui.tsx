@@ -10,6 +10,7 @@ import {
   MAX_BULK_SELECT,
   pageRange,
   serializeContactFilters,
+  TABLE_PAGE_SIZES,
   type CampaignLineageSummary,
   type ContactFilters,
   type ContactRow,
@@ -17,7 +18,10 @@ import {
   type DirectoryFacets,
   type InitialDirectory,
   type SortDirection,
+  type TablePageSize,
 } from "@/lib/contact-directory";
+import { hasOpenDialog, isTypingTarget, readStoredPageSize, writeStoredPageSize } from "@/lib/keyboard";
+import { SelectMenu } from "../select-menu";
 import type { SyncJob } from "@/lib/lead-sync";
 import { DeliveryFields } from "../delivery-fields";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type Attachment, type Delivery } from "@/lib/delivery";
@@ -141,7 +145,13 @@ export function Composer({
     ),
   );
   const [filters, setFilters] = useState<ContactFilters>(EMPTY_CONTACT_FILTERS);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState<TablePageSize>(CONTACT_PAGE_SIZE);
+  const [activeRowIndex, setActiveRowIndex] = useState(-1);
+  const lastClickedIndexRef = useRef<number | null>(null);
+  const contactRowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [count, setCount] = useState(initialDirectory?.count ?? 0);
   const [summary, setSummary] = useState(initialDirectory?.summary ?? null);
   const [facets, setFacets] = useState<DirectoryFacets | null>(initialDirectory?.facets ?? null);
@@ -184,6 +194,11 @@ export function Composer({
 
   useEffect(() => {
     setRequestId(crypto.randomUUID());
+    const stored = readStoredPageSize("outreach:pageSize:contacts", TABLE_PAGE_SIZES, CONTACT_PAGE_SIZE);
+    if (stored !== CONTACT_PAGE_SIZE) {
+      skipInitialFetch.current = false;
+      setPageSize(stored);
+    }
   }, []);
 
   const filterKey = useMemo(() => serializeContactFilters(filters).toString(), [filters]);
@@ -210,6 +225,7 @@ export function Composer({
           filters,
           new URLSearchParams({
             page: String(page),
+            limit: String(pageSize),
             sort,
             direction,
             summary: needSummary ? "1" : "0",
@@ -226,7 +242,7 @@ export function Composer({
           setCount(data.count);
           if (data.summary) setSummary(data.summary);
           if (data.facets) setFacets(data.facets);
-          const maxPage = Math.max(0, Math.ceil(data.count / CONTACT_PAGE_SIZE) - 1);
+          const maxPage = Math.max(0, Math.ceil(data.count / pageSize) - 1);
           if (page > maxPage) setPage(maxPage);
           setSelectedDetails(current => {
             const next = { ...current };
@@ -259,14 +275,29 @@ export function Composer({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, activeExcludeCampaign, activeOnlyCampaign, page, sort, direction, retry]);
+  }, [filterKey, activeExcludeCampaign, activeOnlyCampaign, page, pageSize, sort, direction, retry]);
 
   useEffect(() => {
     setPageJump(String(page + 1));
-  }, [page]);
+    setActiveRowIndex(-1);
+    lastClickedIndexRef.current = null;
+  }, [page, pageSize, filterKey]);
 
-  const totalPages = Math.max(1, Math.ceil(count / CONTACT_PAGE_SIZE));
+  useEffect(() => {
+    if (activeRowIndex >= 0) {
+      contactRowRefs.current[activeRowIndex]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeRowIndex]);
+
+  const totalPages = Math.max(1, Math.ceil(count / pageSize));
   const pages = useMemo(() => pageRange(page, totalPages), [page, totalPages]);
+
+  function changePageSize(nextRaw: string) {
+    const next = Number(nextRaw) as TablePageSize;
+    writeStoredPageSize("outreach:pageSize:contacts", next);
+    setPageSize(next);
+    setPage(0);
+  }
 
   function goToPage(target: number) {
     setPage(Math.max(0, Math.min(totalPages - 1, target)));
@@ -406,6 +437,55 @@ export function Composer({
     setSelectedEmails(current => ({ ...current, [key]: email.trim().toLowerCase() }));
     setUnsubConfirm(null);
     edited();
+  }
+
+  function applyRangeToggle(fromIdx: number, toIdx: number, nextChecked: boolean) {
+    const start = Math.max(0, Math.min(fromIdx, toIdx));
+    const end = Math.min(contacts.length - 1, Math.max(fromIdx, toIdx));
+    const slice = contacts.slice(start, end + 1).filter(c => Boolean(c.email) && !c.is_unsubscribed);
+    if (!slice.length) return;
+    if (nextChecked) {
+      const existing = new Set(selected);
+      const nextSelected = [...selected];
+      const nextDetails = { ...selectedDetails };
+      const nextEmails = { ...selectedEmails };
+      let added = 0;
+      for (const c of slice) {
+        const key = c.contact_key || c.close_lead_id;
+        if (existing.has(key) || (c.is_primary_contact && existing.has(c.close_lead_id))) continue;
+        if (nextSelected.length >= MAX_BULK_SELECT) break;
+        existing.add(key);
+        nextSelected.push(key);
+        nextDetails[key] = formatSelectedLabel(c.contact_name, c.email, key);
+        if (c.email) nextEmails[key] = c.email.trim().toLowerCase();
+        added += 1;
+      }
+      if (added > 0) {
+        setSelected(nextSelected);
+        setSelectedDetails(nextDetails);
+        setSelectedEmails(nextEmails);
+        edited();
+      }
+    } else {
+      const toRemove = new Set<string>();
+      for (const c of slice) {
+        toRemove.add(c.contact_key || c.close_lead_id);
+        if (c.is_primary_contact) toRemove.add(c.close_lead_id);
+      }
+      setSelected(current => current.filter(id => !toRemove.has(id)));
+      setAllowUnsubscribedIds(current => current.filter(id => !toRemove.has(id)));
+      setSelectedDetails(current => {
+        const next = { ...current };
+        for (const id of toRemove) delete next[id];
+        return next;
+      });
+      setSelectedEmails(current => {
+        const next = { ...current };
+        for (const id of toRemove) delete next[id];
+        return next;
+      });
+      edited();
+    }
   }
 
   const eligibleOnPage = useMemo(
@@ -718,6 +798,97 @@ export function Composer({
     }
   }
 
+  const canSave =
+    !pending &&
+    !deliveryBusy &&
+    !inlineBusy &&
+    !importing &&
+    selected.length > 0 &&
+    Boolean(requestId) &&
+    Boolean(subject.trim()) &&
+    Boolean(body.trim());
+
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Cmd/Ctrl + Enter on Step 2 saves the preview/draft even while focused inside Subject or Body.
+      if (step === "compose" && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        if (canSave && !hasOpenDialog()) {
+          event.preventDefault();
+          void saveRef.current();
+        }
+        return;
+      }
+
+      if (step !== "contacts") return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      if (event.key === "Escape") {
+        if (isTypingTarget(event.target)) {
+          (event.target as HTMLElement).blur();
+          return;
+        }
+        if (filtersExpanded && !hasOpenDialog()) {
+          event.preventDefault();
+          setFiltersExpanded(false);
+        }
+        return;
+      }
+
+      if (isTypingTarget(event.target) || hasOpenDialog()) return;
+
+      const key = event.key;
+      if (key === "/") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (key === "f" || key === "F") {
+        event.preventDefault();
+        setFiltersExpanded(v => !v);
+      } else if ((key === "ArrowDown" || key === "j") && contacts.length > 0) {
+        event.preventDefault();
+        const prevIdx = activeRowIndex;
+        const nextIdx = prevIdx < 0 ? 0 : Math.min(contacts.length - 1, prevIdx + 1);
+        setActiveRowIndex(nextIdx);
+        if (event.shiftKey && prevIdx >= 0) {
+          applyRangeToggle(prevIdx, nextIdx, true);
+        }
+      } else if ((key === "ArrowUp" || key === "k") && contacts.length > 0) {
+        event.preventDefault();
+        const prevIdx = activeRowIndex;
+        const nextIdx = prevIdx <= 0 ? 0 : prevIdx - 1;
+        setActiveRowIndex(nextIdx);
+        if (event.shiftKey && prevIdx >= 0) {
+          applyRangeToggle(prevIdx, nextIdx, true);
+        }
+      } else if (key === " " && activeRowIndex >= 0 && contacts[activeRowIndex]) {
+        event.preventDefault();
+        const row = contacts[activeRowIndex];
+        const rowKey = row.contact_key || row.close_lead_id;
+        const checked = isRowSelected(rowKey, row.close_lead_id, row.is_primary_contact);
+        if (event.shiftKey && lastClickedIndexRef.current !== null) {
+          applyRangeToggle(lastClickedIndexRef.current, activeRowIndex, !checked);
+        } else {
+          requestToggleContact(row, !checked);
+        }
+        lastClickedIndexRef.current = activeRowIndex;
+      } else if ((key === "Enter" || key === "i" || key === "I") && activeRowIndex >= 0 && contacts[activeRowIndex]) {
+        event.preventDefault();
+        setDrawerContactKey(contacts[activeRowIndex].contact_key);
+      } else if (key === "ArrowRight" && !loading && page + 1 < totalPages) {
+        event.preventDefault();
+        goToPage(page + 1);
+      } else if (key === "ArrowLeft" && !loading && page > 0) {
+        event.preventDefault();
+        goToPage(page - 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, canSave, contacts, activeRowIndex, filtersExpanded, loading, page, totalPages, selected, selectedDetails, selectedEmails]);
+
   const deliveryBadgeText = [
     delivery.cc.length ? `${delivery.cc.length} CC` : null,
     delivery.attachmentIds.length ? `${delivery.attachmentIds.length} ${delivery.attachmentIds.length === 1 ? "file" : "files"}` : null,
@@ -861,6 +1032,9 @@ export function Composer({
               facets={facets}
               sort={sort}
               direction={direction}
+              searchInputRef={searchInputRef}
+              expanded={filtersExpanded}
+              onExpandedChange={setFiltersExpanded}
               onChangeFilters={updateFilters}
               onChangeSort={next => {
                 setSort(next);
@@ -1008,17 +1182,28 @@ export function Composer({
                     </tr>
                   </thead>
                   <tbody>
-                    {contacts.map(c => {
+                    {contacts.map((c, idx) => {
                       const rowKey = c.contact_key || c.close_lead_id;
                       const checked = isRowSelected(rowKey, c.close_lead_id, c.is_primary_contact);
                       const canSelect = Boolean(c.email) && (checked || selected.length < MAX_BULK_SELECT);
                       const parsedName = parseContactName(c);
                       const displayName = parsedName.fullName || "Unnamed contact";
                       const inferredName = parsedName.inferredFromEmail ? parsedName.firstName : null;
+                      const rowClasses = [
+                        checked ? "selected" : "",
+                        !c.email ? "row-disabled" : "",
+                        activeRowIndex === idx ? "row-active" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ");
                       return (
                         <tr
                           key={rowKey}
-                          className={checked ? "selected" : !c.email ? "row-disabled" : undefined}
+                          ref={el => {
+                            contactRowRefs.current[idx] = el;
+                          }}
+                          className={rowClasses || undefined}
+                          onMouseEnter={() => setActiveRowIndex(idx)}
                         >
                           <td>
                             <input
@@ -1028,12 +1213,24 @@ export function Composer({
                                   ? "A valid email address is required"
                                   : c.is_unsubscribed
                                     ? "Unsubscribed in Close — confirmation required to include"
-                                    : undefined
+                                    : "Click to select, or Shift+Click to select a range"
                               }
                               type="checkbox"
                               checked={checked}
                               disabled={pending || !canSelect}
-                              onChange={e => requestToggleContact(c, e.target.checked)}
+                              onClick={e => {
+                                if (e.shiftKey && lastClickedIndexRef.current !== null && lastClickedIndexRef.current !== idx) {
+                                  e.preventDefault();
+                                  applyRangeToggle(lastClickedIndexRef.current, idx, !checked);
+                                  lastClickedIndexRef.current = idx;
+                                  setActiveRowIndex(idx);
+                                }
+                              }}
+                              onChange={e => {
+                                requestToggleContact(c, e.target.checked);
+                                lastClickedIndexRef.current = idx;
+                                setActiveRowIndex(idx);
+                              }}
                             />
                           </td>
                           <td>
@@ -1134,6 +1331,18 @@ export function Composer({
                     : `Showing ${count.toLocaleString()} contacts · Page ${page + 1} of ${totalPages}`}
               </span>
               <div className="pagination-controls">
+                <div className="page-size-picker">
+                  <span>Rows</span>
+                  <SelectMenu
+                    ariaLabel="Contacts per page"
+                    compact
+                    align="right"
+                    disabled={loading}
+                    value={String(pageSize)}
+                    onChange={changePageSize}
+                    options={TABLE_PAGE_SIZES.map(n => ({ value: String(n), label: String(n) }))}
+                  />
+                </div>
                 <nav className="pagination-pages" aria-label="Contact directory pages">
                   <button
                     type="button"

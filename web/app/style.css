@@ -272,11 +272,17 @@ details.disclosure[open] > summary .disclosure-title::before { rotate: 90deg; }
 .filter-toggle:hover { background: var(--soft); }
 .filter-toggle.active { background: var(--brand-soft); border-color: var(--brand-accent); color: var(--brand); }
 
-.contact-table { overflow-x: auto; }
+.contact-table { overflow: auto; max-height: clamp(320px, 52vh, 560px); }
 .contact-table th { position: sticky; top: 0; z-index: 2; }
 .contact-table th:first-child, .contact-table td:first-child { width: 46px; padding-right: 4px; }
 .contact-table tr.selected td { background: color-mix(in srgb, var(--brand-soft) 65%, var(--surface)); }
 .contact-table tr.row-disabled td { opacity: .62; }
+.contact-table tr.row-active td, .table-scroll tr.row-active td { background: color-mix(in srgb, var(--brand-soft) 52%, var(--surface)); }
+.contact-table tr.row-active td:first-child, .table-scroll tr.row-active td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
+.table-scroll.table-contained { overflow: auto; max-height: clamp(320px, 52vh, 540px); }
+.table-scroll.table-contained th { position: sticky; top: 0; z-index: 2; }
+.row-actions { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.row-actions button, .row-actions a { position: relative; z-index: 2; }
 .contact-name { display: block; color: var(--text); font-weight: 600; }
 .contact-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .email-type-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 99px; background: var(--soft); color: var(--muted); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
@@ -576,3 +582,17 @@ details.disclosure[open] > summary .disclosure-title::before { rotate: 90deg; }
 .prior-drawer-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 12px; color: var(--muted); margin-top: 2px; }
 .prior-drawer-meta a { font-weight: 600; color: var(--brand); text-decoration: none; }
 .prior-drawer-meta a:hover { text-decoration: underline; }
+
+/* Page Size Picker & Keyboard Shortcuts UI */
+.page-size-picker { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.page-size-picker .select-menu { width: auto; }
+.page-size-picker .select-menu-trigger.compact { min-width: 72px; min-height: 32px; }
+.kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 6px; background: var(--soft); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 700; line-height: 1; }
+.topbar-shortcut-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.topbar-shortcut-btn:hover { background: var(--soft); color: var(--text); border-color: var(--border-strong); }
+.shortcuts-modal-card { width: min(640px, 100%); max-height: 85vh; margin: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; overflow: hidden; animation: menu-in 140ms var(--ease); }
+.shortcuts-modal-body { overflow-y: auto; padding: 16px 20px 20px; display: grid; gap: 16px; }
+.shortcuts-group h3 { margin: 0 0 8px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.shortcuts-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.shortcuts-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--soft) 55%, var(--surface)); font-size: 13px; }
+.shortcuts-keys { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }

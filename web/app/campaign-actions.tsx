@@ -41,7 +41,10 @@ export function DuplicateCampaignButton({
         className={`secondary${compact ? " small" : ""}`}
         disabled={isPending}
         title="Autosave a new draft from this campaign with previously sent contacts excluded by default"
-        onClick={handleDuplicate}
+        onClick={e => {
+          e.stopPropagation();
+          handleDuplicate();
+        }}
       >
         <Icon name="copy" size={compact ? 14 : 15} />
         {isPending ? "Duplicating…" : label}
@@ -121,7 +124,8 @@ export function DeleteDraftButton({
         aria-label={`Delete draft ${subject}`}
         title="Delete unsent draft"
         disabled={isPending}
-        onClick={() => {
+        onClick={e => {
+          e.stopPropagation();
           setError("");
           setConfirmOpen(true);
         }}

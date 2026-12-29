@@ -12,6 +12,7 @@ import {
   parseContactFilters,
   serializeContactFilters,
 } from "../lib/contact-directory";
+import { summarizePriorRecipients } from "../lib/prior-recipients";
 
 test("contact API sends allowlisted server ordering, search and pagination to PostgREST", async () => {
   let requested: URL | undefined;
@@ -163,4 +164,79 @@ test("composable Close filters serialize, parse, and translate to PostgREST dire
   // Malformed excludeCampaign is safely ignored and falls back to normal table
   await contactDirectoryQuery(db, new URLSearchParams({ excludeCampaign: "not-a-uuid" }));
   assert.equal(requested?.pathname, "/rest/v1/close_contact_directory");
+});
+
+test("summarizePriorRecipients numbers waves chronologically, deduplicates by email, and tracks repeat sends", () => {
+  const wave2 = {
+    id: "22222222-2222-4222-8222-222222222222",
+    subject_template: "Follow-up Wave 2",
+    status: "submitted",
+    created_at: "2026-03-05T10:00:00Z",
+    source_campaign_id: "11111111-1111-4111-8111-111111111111",
+  };
+  const wave1 = {
+    id: "11111111-1111-4111-8111-111111111111",
+    subject_template: "Initial Wave 1",
+    status: "submitted",
+    created_at: "2026-03-01T10:00:00Z",
+    source_campaign_id: null,
+  };
+  const summary = summarizePriorRecipients(
+    [wave2, wave1],
+    [
+      {
+        campaign_id: wave1.id,
+        close_lead_id: "lead_A",
+        contact_key: "ce_" + "a".repeat(32),
+        recipient_name: "Ada Lovelace",
+        recipient_email: "ada@acme.example",
+        normalized_email: "ada@acme.example",
+        company_name: "Acme",
+        status: "submitted",
+        submitted_at: "2026-03-01T12:00:00Z",
+        due_at: null,
+        created_at: "2026-03-01T10:00:00Z",
+      },
+      {
+        campaign_id: wave2.id,
+        close_lead_id: "lead_A",
+        contact_key: "ce_" + "a".repeat(32),
+        recipient_name: "Ada Lovelace",
+        recipient_email: "ADA@acme.example",
+        normalized_email: "ada@acme.example",
+        company_name: "Acme",
+        status: "queued",
+        submitted_at: null,
+        due_at: "2026-03-06T09:00:00Z",
+        created_at: "2026-03-05T10:00:00Z",
+      },
+      {
+        campaign_id: wave1.id,
+        close_lead_id: "lead_B",
+        contact_key: "ce_" + "b".repeat(32),
+        recipient_name: "Bob Stone",
+        recipient_email: "bob@beta.example",
+        normalized_email: "bob@beta.example",
+        company_name: "Beta",
+        status: "submitted",
+        submitted_at: "2026-03-01T12:05:00Z",
+        due_at: null,
+        created_at: "2026-03-01T10:00:00Z",
+      },
+    ],
+  );
+
+  assert.deepEqual(summary.campaigns.map(c => [c.wave, c.subject]), [
+    [1, "Initial Wave 1"],
+    [2, "Follow-up Wave 2"],
+  ]);
+  assert.equal(summary.recipients.length, 2);
+  // Most recent send first: Ada (Wave 2, queued for Mar 6, sent 2x) before Bob (Wave 1, Mar 1)
+  assert.equal(summary.recipients[0].normalized_email, "ada@acme.example");
+  assert.equal(summary.recipients[0].wave, 2);
+  assert.equal(summary.recipients[0].send_count, 2);
+  assert.equal(summary.recipients[0].status, "queued");
+  assert.equal(summary.recipients[1].normalized_email, "bob@beta.example");
+  assert.equal(summary.recipients[1].wave, 1);
+  assert.equal(summary.recipients[1].send_count, 1);
 });

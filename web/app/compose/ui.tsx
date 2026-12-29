@@ -24,6 +24,8 @@ import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type Attachment, type Delivery }
 import { SyncControls } from "./sync-controls";
 import { ContactFilterBar } from "./contact-filters";
 import { ContactDetailDrawer } from "./contact-drawer";
+import { PriorRecipientsDrawer } from "./prior-recipients-drawer";
+import type { PriorRecipientRow } from "@/lib/prior-recipients";
 import { HtmlPreview } from "../html-preview";
 import { InlineMediaFields } from "../inline-media-fields";
 import { Icon } from "../icons";
@@ -109,6 +111,7 @@ export function Composer({
     label: string;
   } | null>(null);
   const [drawerContactKey, setDrawerContactKey] = useState<string | null>(null);
+  const [priorDrawerOpen, setPriorDrawerOpen] = useState(false);
   const [selectedDetails, setSelectedDetails] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       (draft?.savedContacts ?? []).flatMap(c => {
@@ -310,6 +313,25 @@ export function Composer({
         );
       }
     }
+    edited();
+  }
+
+  function togglePriorRecipientFromDrawer(recipient: PriorRecipientRow) {
+    const key = recipient.contact_key || recipient.close_lead_id;
+    const currentlyChecked = isRowSelected(key, recipient.close_lead_id, !recipient.contact_key);
+    if (currentlyChecked) {
+      deselectKey(key, recipient.close_lead_id, !recipient.contact_key);
+      return;
+    }
+    if (selected.length >= MAX_BULK_SELECT) return;
+    if (excludePriorSent) {
+      setExcludePriorSent(false);
+      setPage(0);
+    }
+    const label = formatSelectedLabel(recipient.recipient_name, recipient.recipient_email, key);
+    setSelected(current => (current.includes(key) ? current : [...current, key]));
+    setSelectedDetails(current => ({ ...current, [key]: label }));
+    setSelectedEmails(current => ({ ...current, [key]: recipient.normalized_email }));
     edited();
   }
 
@@ -766,16 +788,27 @@ export function Composer({
               </div>
               <div className="row">
                 {lineage.prior_email_count > 0 && (
-                  <button
-                    type="button"
-                    className={excludePriorSent ? "secondary small" : "small"}
-                    disabled={pending || bulkPending}
-                    onClick={toggleExcludePriorSent}
-                  >
-                    {excludePriorSent
-                      ? `Include ${lineage.prior_email_count.toLocaleString()} prior sent`
-                      : `Exclude ${lineage.prior_email_count.toLocaleString()} prior sent`}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="secondary small"
+                      disabled={pending}
+                      onClick={() => setPriorDrawerOpen(true)}
+                    >
+                      <Icon name="users" size={14} />
+                      View {lineage.prior_email_count.toLocaleString()} prior sent
+                    </button>
+                    <button
+                      type="button"
+                      className={excludePriorSent ? "secondary small" : "small"}
+                      disabled={pending || bulkPending}
+                      onClick={toggleExcludePriorSent}
+                    >
+                      {excludePriorSent
+                        ? `Include ${lineage.prior_email_count.toLocaleString()} prior sent`
+                        : `Exclude ${lineage.prior_email_count.toLocaleString()} prior sent`}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -1528,6 +1561,16 @@ export function Composer({
         onClose={() => setDrawerContactKey(null)}
         onOpenContact={key => setDrawerContactKey(key)}
         onToggleSelect={contact => requestToggleContact(contact)}
+      />
+
+      <PriorRecipientsDrawer
+        open={priorDrawerOpen}
+        sourceCampaignId={lineage?.source_campaign_id ?? null}
+        excludePriorSent={excludePriorSent}
+        isSelected={(key, closeLeadId) => isRowSelected(key, closeLeadId, key === closeLeadId)}
+        onClose={() => setPriorDrawerOpen(false)}
+        onToggleExclude={toggleExcludePriorSent}
+        onToggleSelectRecipient={togglePriorRecipientFromDrawer}
       />
 
       {unsubConfirm && (

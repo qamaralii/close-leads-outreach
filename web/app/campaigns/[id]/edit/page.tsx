@@ -2,18 +2,19 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
-import { requestSchema } from "@/lib/preview";
+import { draftRequestSchema } from "@/lib/preview";
 import { loadCampaignLineageSummary, loadContactDirectory } from "@/lib/contact-directory";
 import { syncJobFields, type SyncJob } from "@/lib/lead-sync";
 import { Composer } from "../../../compose/ui";
 import { AppShell } from "../../../shell";
+import { DeleteDraftButton } from "../../../campaign-actions";
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { db, user, isAdmin } = await requireMember();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
   const [campaignRes, savedContactsRes, latestSync, successSync, activeSync] = await Promise.all([
-    db.from("campaigns").select("id,status,revision,app_request,source_campaign_id,sender_mailbox_snapshot").eq("id", id).eq("created_by", user.id).single(),
+    db.from("campaigns").select("id,status,revision,subject_template,app_request,source_campaign_id,sender_mailbox_snapshot").eq("id", id).eq("created_by", user.id).single(),
     db.from("campaign_recipients").select("contact_key,close_lead_id,recipient_name,recipient_email").eq("campaign_id", id).order("id").range(0, 999),
     db.from("close_lead_sync_jobs").select(syncJobFields).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("close_lead_sync_jobs").select(syncJobFields).eq("status", "completed").order("finished_at", { ascending: false }).limit(1).maybeSingle(),
@@ -22,7 +23,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   const campaign = campaignRes.data;
   if (!campaign) notFound();
   if (campaign.status !== "draft") redirect(`/campaigns/${id}`);
-  const request = requestSchema.safeParse(campaign.app_request);
+  const request = draftRequestSchema.safeParse(campaign.app_request);
   if (!request.success) {
     return (
       <AppShell
@@ -70,10 +71,19 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
     >
       <div className="page-head">
         <div>
-          <span className="eyebrow">Edit draft · Version {campaign.revision}</span>
-          <h1>Edit campaign</h1>
-          <p>Update contacts, content, or delivery defaults, then review again. Sender: {campaign.sender_mailbox_snapshot}</p>
+          <span className="eyebrow">
+            {sourceLineage
+              ? `Saved duplicate draft · Wave ${sourceLineage.chain_depth + 1} · Version ${campaign.revision}`
+              : `Edit draft · Version ${campaign.revision}`}
+          </span>
+          <h1>{request.data.leadIds.length === 0 && sourceLineage ? "Duplicate campaign" : "Edit campaign"}</h1>
+          <p>
+            {request.data.leadIds.length === 0 && sourceLineage
+              ? `Autosaved as a draft. Your message, visuals, CC, and attachments are copied — select contacts below. Sender: ${campaign.sender_mailbox_snapshot}`
+              : `Update contacts, content, or delivery defaults, then review again. Sender: ${campaign.sender_mailbox_snapshot}`}
+          </p>
         </div>
+        <DeleteDraftButton campaignId={id} subject={campaign.subject_template} redirectToHome />
       </div>
       <Composer
         key={`${id}:${campaign.revision}`}

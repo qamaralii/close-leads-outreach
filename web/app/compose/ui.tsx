@@ -103,7 +103,9 @@ export function Composer({
     duplicateSource ? "exclude" : draft?.excludePriorSent && lineage ? "exclude" : "all",
   );
   const excludePriorSent = Boolean(lineage && priorFilterMode === "exclude");
-  const [step, setStep] = useState<"contacts" | "compose">(draft ? "compose" : "contacts");
+  const [step, setStep] = useState<"contacts" | "compose">(
+    draft && draft.leadIds.length > 0 ? "compose" : "contacts",
+  );
   const [contacts, setContacts] = useState<Contact[]>(initialDirectory?.contacts ?? []);
   const [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
   const [allowUnsubscribedIds, setAllowUnsubscribedIds] = useState<string[]>(draft?.allowUnsubscribedIds ?? []);

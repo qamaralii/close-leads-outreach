@@ -39,6 +39,46 @@ export async function prepare(input: unknown): Promise<{ error?: string; campaig
   return { campaignId: id };
 }
 
+export async function duplicateCampaign(sourceCampaignId: string): Promise<{ error?: string; campaignId?: string }> {
+  const { user } = await requireMember();
+  if (!z.uuid().safeParse(sourceCampaignId).success) return { error: "Invalid campaign ID." };
+  const requestId = crypto.randomUUID();
+  const { data: id, error } = await adminClient().rpc("duplicate_outreach_campaign", {
+    p_user_id: user.id,
+    p_source_campaign_id: sourceCampaignId,
+    p_request_id: requestId,
+  });
+  if (error || typeof id !== "string") {
+    if (error?.message.includes("Sender connection unavailable")) {
+      return { error: "Connect Outlook from the dashboard before duplicating a campaign." };
+    }
+    if (error?.message.includes("Source campaign unavailable")) {
+      return { error: "Campaign could not be found." };
+    }
+    return { error: "Could not duplicate campaign. Please try again." };
+  }
+  revalidatePath("/");
+  return { campaignId: id };
+}
+
+export async function deleteDraft(campaignId: string): Promise<{ error?: string; ok?: boolean }> {
+  const { user } = await requireMember();
+  if (!z.uuid().safeParse(campaignId).success) return { error: "Invalid campaign ID." };
+  const { error } = await adminClient().rpc("delete_outreach_draft", {
+    p_user_id: user.id,
+    p_campaign_id: campaignId,
+  });
+  if (error) {
+    if (error.message.includes("Only draft campaigns")) {
+      return { error: "Scheduled or submitted campaigns cannot be deleted." };
+    }
+    return { error: "Could not delete draft. Refresh and try again." };
+  }
+  revalidatePath("/");
+  revalidatePath(`/campaigns/${campaignId}`);
+  return { ok: true };
+}
+
 function chunk<T>(items: T[], size: number): T[][] {
   const result: T[][] = [];
   for (let start = 0; start < items.length; start += size) result.push(items.slice(start, start + size));

@@ -5,6 +5,7 @@ import { pageRange } from "@/lib/contact-directory";
 import { AppShell } from "./shell";
 import { Icon } from "./icons";
 import { formatSchedule } from "@/lib/scheduling";
+import { DeleteDraftButton, DuplicateCampaignButton } from "./campaign-actions";
 
 export const dynamic = "force-dynamic";
 
@@ -143,7 +144,15 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
                 {campaigns.map(c => (
                   <tr key={c.id} className="clickable">
                     <td className="campaign-subject">
-                      <Link href={`/campaigns/${c.id}`}>{c.subject_template}</Link>
+                      <Link
+                        href={
+                          c.status === "draft" && c.expected_recipient_count === 0
+                            ? `/campaigns/${c.id}/edit`
+                            : `/campaigns/${c.id}`
+                        }
+                      >
+                        {c.subject_template}
+                      </Link>
                       <small>
                         Created{" "}
                         {new Date(c.created_at).toLocaleDateString(undefined, {
@@ -151,6 +160,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
                           month: "short",
                           year: "numeric",
                         })}
+                        {c.status === "draft" && c.expected_recipient_count === 0 ? " · Needs recipients" : ""}
                       </small>
                     </td>
                     <td>
@@ -173,14 +183,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
                       )}
                     </td>
                     <td className="num">
-                      <Link
-                        className="button secondary small"
-                        href={`/compose?from=${c.id}`}
-                        title="Duplicate campaign & exclude previously sent contacts"
-                      >
-                        <Icon name="copy" size={14} />
-                        Duplicate
-                      </Link>
+                      <div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                        <DuplicateCampaignButton campaignId={c.id} compact />
+                        {c.status === "draft" && (
+                          <DeleteDraftButton campaignId={c.id} subject={c.subject_template} compact />
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

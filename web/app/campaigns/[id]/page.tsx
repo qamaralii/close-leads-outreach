@@ -5,6 +5,7 @@ import { requireMember } from "@/lib/auth";
 import { Controls } from "./controls";
 import { AppShell } from "../../shell";
 import { Icon } from "../../icons";
+import { DeleteDraftButton, DuplicateCampaignButton } from "../../campaign-actions";
 import { RecipientWorkbench, ReviewProvider } from "./message";
 import { formatSchedule } from "@/lib/scheduling";
 import { loadAttachments } from "@/lib/attachments";
@@ -30,7 +31,7 @@ export default async function Page({
     db
       .from("campaigns")
       .select(
-        "id,status,revision,is_html,app_request,source_campaign_id,send_mode,scheduled_at,timezone,sender_connection_id,sender_entity_snapshot,sender_account_snapshot,sender_mailbox_snapshot,expected_recipient_count,preview_exclusions,created_at,default_cc,default_attachment_ids,inline_attachment_ids",
+        "id,status,revision,is_html,subject_template,app_request,source_campaign_id,send_mode,scheduled_at,timezone,sender_connection_id,sender_entity_snapshot,sender_account_snapshot,sender_mailbox_snapshot,expected_recipient_count,preview_exclusions,created_at,default_cc,default_attachment_ids,inline_attachment_ids",
       )
       .eq("id", id)
       .eq("created_by", user.id)
@@ -144,17 +145,13 @@ export default async function Page({
             {campaign.status === "draft" && campaign.app_request && (
               <Link className="button secondary" href={`/campaigns/${id}/edit`}>
                 <Icon name="edit" size={15} />
-                Edit campaign
+                {campaign.expected_recipient_count === 0 ? "Select contacts & edit" : "Edit campaign"}
               </Link>
             )}
-            <Link
-              className="button secondary"
-              href={`/compose?from=${id}`}
-              title="Create a new campaign from this one with previously sent contacts excluded by default"
-            >
-              <Icon name="copy" size={15} />
-              Duplicate campaign
-            </Link>
+            <DuplicateCampaignButton campaignId={id} label="Duplicate campaign" />
+            {campaign.status === "draft" && (
+              <DeleteDraftButton campaignId={id} subject={campaign.subject_template} redirectToHome />
+            )}
           </div>
         </div>
 
@@ -276,7 +273,15 @@ export default async function Page({
               <Link href="/settings/outlook">Check Outlook</Link> and create a new preview for unsent messages. Already dispatched messages are not recalled.
             </p>
           )}
-          {!recipientsError && recipients?.length ? (
+          {campaign.status === "draft" && campaign.expected_recipient_count === 0 ? (
+            <div className="notice" style={{ marginTop: 14, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+              <span>This autosaved draft has no recipients yet. Select contacts to render previews before sending or scheduling.</span>
+              <Link className="button small" href={`/campaigns/${id}/edit`}>
+                <Icon name="users" size={14} />
+                Select contacts
+              </Link>
+            </div>
+          ) : !recipientsError && recipients?.length ? (
             <Controls
               id={id}
               revision={campaign.revision}

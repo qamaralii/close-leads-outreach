@@ -19,7 +19,7 @@ export type MergeVariableKey = (typeof MERGE_VARIABLES)[number]["key"];
 const MERGE_PATTERN =
   /(?<!\{)\{\{\s*(first_name|last_name|full_name|company|title|industry|referral_source|city|country)\s*\}\}(?!\})/g;
 
-export const requestSchema = z.object({
+const baseRequestObject = z.object({
   requestId: z.uuid(),
   leadIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).min(1).max(1000),
   allowUnsubscribedIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).max(1000).default([]),
@@ -31,7 +31,12 @@ export const requestSchema = z.object({
   cc: ccSchema.default([]),
   attachmentIds: attachmentIdsSchema.default([]),
   inlineAttachmentIds: attachmentIdsSchema.default([]),
-}).strict().superRefine((data, ctx) => {
+}).strict();
+
+function refineRequest(
+  data: { isHtml: boolean; body: string; attachmentIds: string[]; inlineAttachmentIds: string[] },
+  ctx: z.RefinementCtx,
+) {
   if (!data.isHtml && data.body.length > MAX_PLAIN_BODY_LENGTH) {
     ctx.addIssue({ code: "custom", path: ["body"], message: "Plain-text message exceeds 100,000 characters." });
   }
@@ -45,7 +50,17 @@ export const requestSchema = z.object({
   if (data.attachmentIds.some(id => inlineSet.has(id))) {
     ctx.addIssue({ code: "custom", path: ["inlineAttachmentIds"], message: "A file cannot be both an attachment and an inline visual." });
   }
-});
+}
+
+export const requestSchema = baseRequestObject.superRefine(refineRequest);
+
+// Allows loading autosaved 0-recipient duplicate drafts into /campaigns/[id]/edit before contacts are selected.
+export const draftRequestSchema = baseRequestObject
+  .extend({
+    leadIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).max(1000).default([]),
+  })
+  .strict()
+  .superRefine(refineRequest);
 
 export type Lead = {
   contact_key?: string | null;

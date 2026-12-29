@@ -42,6 +42,7 @@ test("migration 015 tracks chained campaign duplication lineage, filters sent/sc
       "202611190013_team_admin_roles.sql",
       "202611200014_close_filter_fields.sql",
       "202611210015_campaign_duplication.sql",
+      "202611210016_prior_sent_only_filter.sql",
     ]) {
       await db.exec(await readFile(new URL(`../../supabase/migrations/${file}`, import.meta.url), "utf8"));
     }
@@ -169,6 +170,14 @@ test("migration 015 tracks chained campaign duplication lineage, filters sent/sc
       // two@ failed in Wave 1 and five@ cancelled in Wave 2 -> both stay eligible!
       assert.deepEqual(remaining, ["five@acme.example", "two@acme.example"]);
 
+      const onlyPrior = (
+        await db.query<{ email: string }>(
+          "SELECT email FROM public.close_contact_directory_only_campaign($1) ORDER BY email",
+          [wave2],
+        )
+      ).rows.map(r => r.email);
+      assert.deepEqual(onlyPrior, ["four@acme.example", "one@acme.example", "three@acme.example"]);
+
       // Bob cannot see Alice's lineage summary or prior emails via RLS
       await db.exec("RESET ROLE");
       await db.query("SELECT set_config('test.user_id',$1,false)", [bob]);
@@ -179,9 +188,14 @@ test("migration 015 tracks chained campaign duplication lineage, filters sent/sc
         await db.query<{ email: string }>("SELECT email FROM public.close_contact_directory_excluding_campaign($1) ORDER BY email", [wave2])
       ).rows;
       assert.equal(bobRemaining.length, 5);
+      const bobOnlyPrior = (
+        await db.query<{ email: string }>("SELECT email FROM public.close_contact_directory_only_campaign($1) ORDER BY email", [wave2])
+      ).rows;
+      assert.equal(bobOnlyPrior.length, 0);
 
       await db.exec("RESET ROLE; SET ROLE anon");
       await assert.rejects(db.query("SELECT public.get_campaign_lineage_summary($1)", [wave2]), /permission denied/);
+      await assert.rejects(db.query("SELECT * FROM public.close_contact_directory_only_campaign($1)", [wave2]), /permission denied/);
       await db.exec("RESET ROLE");
     });
   } finally {

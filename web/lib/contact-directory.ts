@@ -92,6 +92,11 @@ export function parseExcludeCampaignId(params: URLSearchParams): string | null {
   return UUID_RE.test(raw) ? raw : null;
 }
 
+export function parseOnlyCampaignId(params: URLSearchParams): string | null {
+  const raw = (params.get("onlyCampaign") ?? "").trim();
+  return UUID_RE.test(raw) ? raw : null;
+}
+
 export type ContactFilters = {
   q: string;
   hasEmail: boolean;
@@ -286,7 +291,17 @@ function resolveOrdering(params: URLSearchParams) {
   return { column, ascending };
 }
 
-function baseDirectorySource(db: SupabaseClient, excludeCampaignId: string | null, columns: string) {
+function baseDirectorySource(
+  db: SupabaseClient,
+  excludeCampaignId: string | null,
+  onlyCampaignId: string | null,
+  columns: string,
+) {
+  if (onlyCampaignId) {
+    return db
+      .rpc("close_contact_directory_only_campaign", { p_source_campaign_id: onlyCampaignId }, { count: "exact" })
+      .select(columns);
+  }
   if (excludeCampaignId) {
     return db
       .rpc("close_contact_directory_excluding_campaign", { p_source_campaign_id: excludeCampaignId }, { count: "exact" })
@@ -301,7 +316,11 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
   const { column, ascending } = resolveOrdering(params);
   const filters = parseContactFilters(params);
   const excludeCampaignId = parseExcludeCampaignId(params);
-  const query = applyContactFilters(baseDirectorySource(db, excludeCampaignId, DIRECTORY_SELECT_COLUMNS), filters);
+  const onlyCampaignId = parseOnlyCampaignId(params);
+  const query = applyContactFilters(
+    baseDirectorySource(db, excludeCampaignId, onlyCampaignId, DIRECTORY_SELECT_COLUMNS),
+    filters,
+  );
   return query
     .order(column, { ascending, nullsFirst: false })
     .order("contact_key", { ascending: true })
@@ -312,12 +331,14 @@ export function contactSelectionQuery(db: SupabaseClient, params: URLSearchParam
   const { column, ascending } = resolveOrdering(params);
   const filters = parseContactFilters(params);
   const excludeCampaignId = parseExcludeCampaignId(params);
+  const onlyCampaignId = parseOnlyCampaignId(params);
   // Include sort columns in select so PostgREST RPC order() resolves cleanly.
   // Bulk selection always requires a non-empty email and never silently selects unsubscribed contacts.
   const query = applyContactFilters(
     baseDirectorySource(
       db,
       excludeCampaignId,
+      onlyCampaignId,
       "contact_key,close_lead_id,contact_name,email,name_sort,company_sort,close_created_at",
     ),
     { ...filters, hasEmail: true, hideUnsubscribed: true },

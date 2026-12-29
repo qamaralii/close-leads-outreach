@@ -97,9 +97,10 @@ export function Composer({
   const router = useRouter();
   const lineage = duplicateSource?.lineage ?? draft?.sourceLineage ?? null;
   const priorEmailSet = useMemo(() => new Set(lineage?.prior_emails ?? []), [lineage]);
-  const [excludePriorSent, setExcludePriorSent] = useState<boolean>(
-    duplicateSource ? true : Boolean(draft?.excludePriorSent && lineage),
+  const [priorFilterMode, setPriorFilterMode] = useState<"exclude" | "all" | "only">(
+    duplicateSource ? "exclude" : draft?.excludePriorSent && lineage ? "exclude" : "all",
   );
+  const excludePriorSent = Boolean(lineage && priorFilterMode === "exclude");
   const [step, setStep] = useState<"contacts" | "compose">(draft ? "compose" : "contacts");
   const [contacts, setContacts] = useState<Contact[]>(initialDirectory?.contacts ?? []);
   const [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
@@ -184,7 +185,8 @@ export function Composer({
   const filterKey = useMemo(() => serializeContactFilters(filters).toString(), [filters]);
   const hasAnyFilter = useMemo(() => countActiveFilters(filters, true) > 0, [filters]);
 
-  const activeExcludeCampaign = lineage && excludePriorSent ? lineage.source_campaign_id : null;
+  const activeExcludeCampaign = lineage && priorFilterMode === "exclude" ? lineage.source_campaign_id : null;
+  const activeOnlyCampaign = lineage && priorFilterMode === "only" ? lineage.source_campaign_id : null;
 
   useEffect(() => {
     if (skipInitialFetch.current) {
@@ -209,6 +211,7 @@ export function Composer({
             summary: needSummary ? "1" : "0",
             ...(needFacets ? { facets: "1" } : {}),
             ...(activeExcludeCampaign ? { excludeCampaign: activeExcludeCampaign } : {}),
+            ...(activeOnlyCampaign ? { onlyCampaign: activeOnlyCampaign } : {}),
           }),
         );
         const response = await fetch(`/api/contacts?${params}`, { signal: controller.signal });
@@ -252,7 +255,7 @@ export function Composer({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, activeExcludeCampaign, page, sort, direction, retry]);
+  }, [filterKey, activeExcludeCampaign, activeOnlyCampaign, page, sort, direction, retry]);
 
   useEffect(() => {
     setPageJump(String(page + 1));
@@ -281,13 +284,12 @@ export function Composer({
     setRequestId(crypto.randomUUID());
   }
 
-  function toggleExcludePriorSent() {
-    if (!lineage) return;
-    const nextExclude = !excludePriorSent;
-    setExcludePriorSent(nextExclude);
+  function changePriorFilterMode(nextMode: "exclude" | "all" | "only") {
+    if (!lineage || nextMode === priorFilterMode) return;
+    setPriorFilterMode(nextMode);
     setPage(0);
     setBulkNotice("");
-    if (nextExclude && priorEmailSet.size > 0) {
+    if (nextMode === "exclude" && priorEmailSet.size > 0) {
       const removedKeys = selected.filter(id => {
         const norm = selectedEmails[id];
         if (norm && priorEmailSet.has(norm)) return true;
@@ -324,8 +326,8 @@ export function Composer({
       return;
     }
     if (selected.length >= MAX_BULK_SELECT) return;
-    if (excludePriorSent) {
-      setExcludePriorSent(false);
+    if (priorFilterMode === "exclude") {
+      setPriorFilterMode("all");
       setPage(0);
     }
     const label = formatSelectedLabel(recipient.recipient_name, recipient.recipient_email, key);
@@ -470,6 +472,7 @@ export function Composer({
           sort,
           direction,
           ...(activeExcludeCampaign ? { excludeCampaign: activeExcludeCampaign } : {}),
+          ...(activeOnlyCampaign ? { onlyCampaign: activeOnlyCampaign } : {}),
         }),
       );
       const response = await fetch(`/api/contacts/select?${params}`, { cache: "no-store" });
@@ -781,14 +784,42 @@ export function Composer({
                 <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
                   {lineage.prior_email_count === 0
                     ? "No contacts have been sent or scheduled in the original campaign chain yet."
-                    : excludePriorSent
+                    : priorFilterMode === "exclude"
                       ? `Excluding ${lineage.prior_email_count.toLocaleString()} ${lineage.prior_email_count === 1 ? "contact" : "contacts"} already sent or scheduled across ${lineage.chain_depth === 1 ? "the original campaign" : `all ${lineage.chain_depth} prior waves`}.`
-                      : `Showing ${lineage.prior_email_count.toLocaleString()} previously sent ${lineage.prior_email_count === 1 ? "contact" : "contacts"} (tagged “Sent before”).`}
+                      : priorFilterMode === "only"
+                        ? `Filtering table to only the ${lineage.prior_email_count.toLocaleString()} previously sent ${lineage.prior_email_count === 1 ? "contact" : "contacts"}.`
+                        : `Showing all contacts including ${lineage.prior_email_count.toLocaleString()} previously sent (tagged “Sent before”).`}
                 </p>
               </div>
-              <div className="row">
+              <div className="row" style={{ gap: 8 }}>
                 {lineage.prior_email_count > 0 && (
                   <>
+                    <div className="segmented" role="group" aria-label="Filter previously sent contacts in table">
+                      <button
+                        type="button"
+                        className={priorFilterMode === "exclude" ? "segmented-active" : "quiet"}
+                        disabled={pending || bulkPending}
+                        onClick={() => changePriorFilterMode("exclude")}
+                      >
+                        Exclude prior ({lineage.prior_email_count.toLocaleString()})
+                      </button>
+                      <button
+                        type="button"
+                        className={priorFilterMode === "all" ? "segmented-active" : "quiet"}
+                        disabled={pending || bulkPending}
+                        onClick={() => changePriorFilterMode("all")}
+                      >
+                        Show all
+                      </button>
+                      <button
+                        type="button"
+                        className={priorFilterMode === "only" ? "segmented-active" : "quiet"}
+                        disabled={pending || bulkPending}
+                        onClick={() => changePriorFilterMode("only")}
+                      >
+                        Only prior ({lineage.prior_email_count.toLocaleString()})
+                      </button>
+                    </div>
                     <button
                       type="button"
                       className="secondary small"
@@ -796,17 +827,7 @@ export function Composer({
                       onClick={() => setPriorDrawerOpen(true)}
                     >
                       <Icon name="users" size={14} />
-                      View {lineage.prior_email_count.toLocaleString()} prior sent
-                    </button>
-                    <button
-                      type="button"
-                      className={excludePriorSent ? "secondary small" : "small"}
-                      disabled={pending || bulkPending}
-                      onClick={toggleExcludePriorSent}
-                    >
-                      {excludePriorSent
-                        ? `Include ${lineage.prior_email_count.toLocaleString()} prior sent`
-                        : `Exclude ${lineage.prior_email_count.toLocaleString()} prior sent`}
+                      View history
                     </button>
                   </>
                 )}
@@ -828,7 +849,7 @@ export function Composer({
               initialSync={initialSync}
               summary={summary}
               matchingCount={count}
-              filtered={hasAnyFilter || Boolean(activeExcludeCampaign)}
+              filtered={hasAnyFilter || Boolean(activeExcludeCampaign || activeOnlyCampaign)}
             />
 
             <ContactFilterBar
@@ -1569,7 +1590,7 @@ export function Composer({
         excludePriorSent={excludePriorSent}
         isSelected={(key, closeLeadId) => isRowSelected(key, closeLeadId, key === closeLeadId)}
         onClose={() => setPriorDrawerOpen(false)}
-        onToggleExclude={toggleExcludePriorSent}
+        onToggleExclude={() => changePriorFilterMode(excludePriorSent ? "all" : "exclude")}
         onToggleSelectRecipient={togglePriorRecipientFromDrawer}
       />
 

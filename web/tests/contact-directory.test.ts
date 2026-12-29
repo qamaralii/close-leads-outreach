@@ -164,6 +164,18 @@ test("composable Close filters serialize, parse, and translate to PostgREST dire
   // Malformed excludeCampaign is safely ignored and falls back to normal table
   await contactDirectoryQuery(db, new URLSearchParams({ excludeCampaign: "not-a-uuid" }));
   assert.equal(requested?.pathname, "/rest/v1/close_contact_directory");
+
+  // onlyCampaign routes both directory and bulk selection through close_contact_directory_only_campaign
+  const onlyParams = new URLSearchParams({ onlyCampaign: sourceId, status: "HOT" });
+  await contactDirectoryQuery(db, onlyParams);
+  assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_only_campaign");
+  assert.match(requested!.search, /lead_status=in\./);
+  assert.match(requested!.searchParams.get("select")!, /name_sort/);
+
+  await contactSelectionQuery(db, onlyParams);
+  assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_only_campaign");
+  assert.equal(requested?.searchParams.get("limit"), "1000");
+  assert.match(requested!.searchParams.get("select")!, /company_sort/);
 });
 
 test("summarizePriorRecipients numbers waves chronologically, deduplicates by email, and tracks repeat sends", () => {

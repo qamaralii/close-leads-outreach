@@ -161,7 +161,16 @@ export function RecipientWorkbench({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.metaKey || event.ctrlKey) return;
+
+      if (event.altKey && !event.shiftKey && event.code === "KeyE") {
+        if (draft && active && !editing && !hasOpenDialog()) {
+          event.preventDefault();
+          setEditing(active.id);
+        }
+        return;
+      }
+      if (event.altKey) return;
 
       if (event.key === "Escape") {
         if (isTypingTarget(event.target)) {
@@ -195,7 +204,7 @@ export function RecipientWorkbench({
         event.preventDefault();
         if (editing) setEditing(null);
         router.push(reviewPageHref(campaignId, page - 1, pageSize, false));
-      } else if ((key === "e" || key === "E") && draft && active && !editing) {
+      } else if (event.code === "KeyE" && draft && active && !editing) {
         event.preventDefault();
         setEditing(active.id);
       }
@@ -434,7 +443,7 @@ function RecipientStage({
   useEffect(() => {
     if (!editingMessage) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      if ((event.altKey || event.metaKey || event.ctrlKey) && event.key === "Enter") {
         if (!pending && subject.trim() && body.trim() && !hasOpenDialog()) {
           event.preventDefault();
           void saveRef.current(false);

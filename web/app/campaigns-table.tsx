@@ -153,11 +153,28 @@ export function CampaignsTable({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.metaKey || event.ctrlKey) return;
       if (event.key === "Escape" && isTypingTarget(event.target)) {
         (event.target as HTMLElement).blur();
         return;
       }
+
+      // Alt/Option + D duplicates focused campaign without conflicting with browser bookmark shortcut.
+      if (event.altKey && !event.shiftKey && event.code === "KeyD") {
+        if (!hasOpenDialog() && activeIndex >= 0 && campaigns[activeIndex] && !dupBusy) {
+          event.preventDefault();
+          const row = campaigns[activeIndex];
+          setDupBusy(true);
+          duplicateCampaign(row.id)
+            .then(res => {
+              if (res.campaignId) router.push(`/campaigns/${res.campaignId}/edit`);
+            })
+            .finally(() => setDupBusy(false));
+        }
+        return;
+      }
+
+      if (event.altKey) return;
       if (isTypingTarget(event.target) || hasOpenDialog()) return;
 
       const key = event.key;
@@ -184,7 +201,7 @@ export function CampaignsTable({
             ? `/campaigns/${row.id}/edit`
             : `/campaigns/${row.id}`,
         );
-      } else if ((key === "d" || key === "D") && activeIndex >= 0 && campaigns[activeIndex] && !dupBusy) {
+      } else if (event.code === "KeyD" && activeIndex >= 0 && campaigns[activeIndex] && !dupBusy) {
         event.preventDefault();
         const row = campaigns[activeIndex];
         setDupBusy(true);

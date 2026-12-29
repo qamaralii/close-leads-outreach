@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
 import { hasOpenDialog, isTypingTarget } from "@/lib/keyboard";
 import { Icon } from "./icons";
@@ -13,7 +14,7 @@ const SECTIONS: ShortcutSection[] = [
     title: "Global",
     rows: [
       { keys: ["?"], desc: "Toggle this shortcuts guide" },
-      { keys: ["N", "Alt+N", "⌘/Ctrl+N"], desc: "Create a new campaign" },
+      { keys: ["N", "Alt/⌥+N"], desc: "Create a new campaign" },
       { keys: ["Esc"], desc: "Close open drawer, modal, or filter panel" },
     ],
   },
@@ -22,7 +23,7 @@ const SECTIONS: ShortcutSection[] = [
     rows: [
       { keys: ["↑", "↓"], desc: "Move focus across campaign rows (or J / K)" },
       { keys: ["Enter"], desc: "Open focused campaign" },
-      { keys: ["D"], desc: "Duplicate focused campaign into a new draft" },
+      { keys: ["D", "Alt/⌥+D"], desc: "Duplicate focused campaign into a new draft" },
       { keys: ["/"], desc: "Focus campaign subject search" },
       { keys: ["←", "→"], desc: "Previous / next page" },
     ],
@@ -33,10 +34,10 @@ const SECTIONS: ShortcutSection[] = [
       { keys: ["↑", "↓"], desc: "Move focus across contacts inside table (or J / K)" },
       { keys: ["Space"], desc: "Select or deselect focused contact" },
       { keys: ["Shift+↑/↓", "Shift+Click"], desc: "Range-select multiple contacts" },
-      { keys: ["Enter", "I"], desc: "Open Close CRM detail drawer for focused contact" },
+      { keys: ["Enter", "I", "Alt/⌥+I"], desc: "Open Close CRM detail drawer for focused contact" },
       { keys: ["←", "→"], desc: "Previous / next page" },
       { keys: ["/"], desc: "Focus contact search" },
-      { keys: ["F"], desc: "Toggle More filters panel" },
+      { keys: ["F", "Alt/⌥+F"], desc: "Toggle More filters panel" },
     ],
   },
   {
@@ -44,9 +45,9 @@ const SECTIONS: ShortcutSection[] = [
     rows: [
       { keys: ["↑", "↓"], desc: "Previous / next recipient in Review (auto-advances pages)" },
       { keys: ["←", "→"], desc: "Previous / next page of recipients" },
-      { keys: ["E"], desc: "Edit currently selected recipient message (drafts)" },
+      { keys: ["E", "Alt/⌥+E"], desc: "Edit currently selected recipient message (drafts)" },
       { keys: ["/"], desc: "Focus recipient filter" },
-      { keys: ["⌘/Ctrl+Enter"], desc: "Save inline edit or create saved preview" },
+      { keys: ["Alt/⌥+Enter", "⌘/Ctrl+Enter"], desc: "Save inline edit or create saved preview" },
     ],
   },
 ];
@@ -58,14 +59,8 @@ export function ShortcutsController() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      // Cmd/Ctrl + N (works in PWA/browsers that allow intercepting) or Alt + N (works in all standard tabs)
-      const lower = event.key.toLowerCase();
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && lower === "n") {
-        event.preventDefault();
-        if (pathname !== "/compose") router.push("/compose");
-        return;
-      }
-      if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && lower === "n") {
+      // Alt/Option + N works cleanly on Windows, Linux, and macOS (event.code avoids Mac dead-key issues).
+      if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyN") {
         event.preventDefault();
         if (pathname !== "/compose") router.push("/compose");
         return;
@@ -87,7 +82,7 @@ export function ShortcutsController() {
 
       if (hasOpenDialog()) return;
 
-      if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lower === "n") {
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyN") {
         event.preventDefault();
         if (pathname !== "/compose") router.push("/compose");
       }
@@ -96,20 +91,8 @@ export function ShortcutsController() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, pathname, router]);
 
-  return (
-    <>
-      <button
-        type="button"
-        className="topbar-shortcut-btn"
-        title="Keyboard shortcuts (?)"
-        aria-label="Keyboard shortcuts"
-        onClick={() => setOpen(true)}
-      >
-        <span className="kbd">?</span>
-        <span>Shortcuts</span>
-      </button>
-
-      {open && (
+  const modal = open && typeof document !== "undefined"
+    ? createPortal(
         <div
           className="preview-modal-backdrop"
           role="dialog"
@@ -125,7 +108,7 @@ export function ShortcutsController() {
                 <h2 id="shortcuts-modal-title" style={{ margin: 0, fontSize: 17 }}>
                   Keyboard shortcuts
                 </h2>
-                <small className="muted">Shortcuts pause automatically while typing in inputs</small>
+                <small className="muted">Single-key shortcuts pause while typing · Alt / ⌥ works everywhere</small>
               </div>
               <button type="button" className="quiet" aria-label="Close shortcuts" onClick={() => setOpen(false)}>
                 <Icon name="close" size={18} />
@@ -153,8 +136,24 @@ export function ShortcutsController() {
               ))}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+        document.body,
+      )
+    : null;
+
+  return (
+    <>
+      <button
+        type="button"
+        className="topbar-shortcut-btn"
+        title="Keyboard shortcuts (?)"
+        aria-label="Keyboard shortcuts"
+        onClick={() => setOpen(true)}
+      >
+        <span className="kbd">?</span>
+        <span>Shortcuts</span>
+      </button>
+      {modal}
     </>
   );
 }

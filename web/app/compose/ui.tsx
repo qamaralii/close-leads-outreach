@@ -813,8 +813,8 @@ export function Composer({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      // Cmd/Ctrl + Enter on Step 2 saves the preview/draft even while focused inside Subject or Body.
-      if (step === "compose" && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      // Alt/Option + Enter or Cmd/Ctrl + Enter on Step 2 saves the preview/draft even while focused inside Subject or Body.
+      if (step === "compose" && (event.altKey || event.metaKey || event.ctrlKey) && event.key === "Enter") {
         if (canSave && !hasOpenDialog()) {
           event.preventDefault();
           void saveRef.current();
@@ -823,7 +823,19 @@ export function Composer({
       }
 
       if (step !== "contacts") return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.metaKey || event.ctrlKey) return;
+
+      // Alt/Option + F toggles More filters and Alt/Option + I opens Close details drawer (works on Mac & Win/Linux).
+      if (event.altKey && !event.shiftKey) {
+        if (event.code === "KeyF" && !hasOpenDialog()) {
+          event.preventDefault();
+          setFiltersExpanded(v => !v);
+        } else if (event.code === "KeyI" && !hasOpenDialog() && activeRowIndex >= 0 && contacts[activeRowIndex]) {
+          event.preventDefault();
+          setDrawerContactKey(contacts[activeRowIndex].contact_key);
+        }
+        return;
+      }
 
       if (event.key === "Escape") {
         if (isTypingTarget(event.target)) {
@@ -843,7 +855,7 @@ export function Composer({
       if (key === "/") {
         event.preventDefault();
         searchInputRef.current?.focus();
-      } else if (key === "f" || key === "F") {
+      } else if (event.code === "KeyF") {
         event.preventDefault();
         setFiltersExpanded(v => !v);
       } else if ((key === "ArrowDown" || key === "j") && contacts.length > 0) {
@@ -873,7 +885,7 @@ export function Composer({
           requestToggleContact(row, !checked);
         }
         lastClickedIndexRef.current = activeRowIndex;
-      } else if ((key === "Enter" || key === "i" || key === "I") && activeRowIndex >= 0 && contacts[activeRowIndex]) {
+      } else if ((key === "Enter" || event.code === "KeyI") && activeRowIndex >= 0 && contacts[activeRowIndex]) {
         event.preventDefault();
         setDrawerContactKey(contacts[activeRowIndex].contact_key);
       } else if (key === "ArrowRight" && !loading && page + 1 < totalPages) {

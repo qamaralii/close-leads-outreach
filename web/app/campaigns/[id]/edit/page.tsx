@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { requestSchema } from "@/lib/preview";
-import { loadContactDirectory } from "@/lib/contact-directory";
+import { loadCampaignLineageSummary, loadContactDirectory } from "@/lib/contact-directory";
 import { syncJobFields, type SyncJob } from "@/lib/lead-sync";
 import { Composer } from "../../../compose/ui";
 import { AppShell } from "../../../shell";
@@ -12,10 +12,9 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   const { db, user, isAdmin } = await requireMember();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
-  const [campaignRes, savedContactsRes, directory, latestSync, successSync, activeSync] = await Promise.all([
-    db.from("campaigns").select("id,status,revision,app_request,sender_mailbox_snapshot").eq("id", id).eq("created_by", user.id).single(),
+  const [campaignRes, savedContactsRes, latestSync, successSync, activeSync] = await Promise.all([
+    db.from("campaigns").select("id,status,revision,app_request,source_campaign_id,sender_mailbox_snapshot").eq("id", id).eq("created_by", user.id).single(),
     db.from("campaign_recipients").select("contact_key,close_lead_id,recipient_name,recipient_email").eq("campaign_id", id).order("id").range(0, 999),
-    loadContactDirectory(db, new URLSearchParams(), true, true),
     db.from("close_lead_sync_jobs").select(syncJobFields).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("close_lead_sync_jobs").select(syncJobFields).eq("status", "completed").order("finished_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("close_lead_sync_jobs").select(syncJobFields).in("status", ["queued", "exporting", "downloading", "importing", "retrying"]).limit(1).maybeSingle(),
@@ -42,6 +41,19 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
       </AppShell>
     );
   }
+  const sourceCampaignId = campaign.source_campaign_id ?? request.data.sourceCampaignId ?? null;
+  const excludePriorInitial = Boolean(sourceCampaignId && request.data.excludePriorSent);
+  const [directory, sourceLineage] = await Promise.all([
+    loadContactDirectory(
+      db,
+      excludePriorInitial && sourceCampaignId
+        ? new URLSearchParams({ excludeCampaign: sourceCampaignId })
+        : new URLSearchParams(),
+      true,
+      true,
+    ),
+    sourceCampaignId ? loadCampaignLineageSummary(db, sourceCampaignId) : Promise.resolve(null),
+  ]);
   const initialDirectory = !directory.error && directory.data
     ? { contacts: directory.data, count: directory.count, summary: directory.summary, facets: directory.facets }
     : undefined;
@@ -65,7 +77,13 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
       </div>
       <Composer
         key={`${id}:${campaign.revision}`}
-        draft={{ id, revision: campaign.revision, ...request.data, savedContacts: savedContactsRes.data ?? [] }}
+        draft={{
+          id,
+          revision: campaign.revision,
+          ...request.data,
+          sourceLineage,
+          savedContacts: savedContactsRes.data ?? [],
+        }}
         initialDirectory={initialDirectory}
         initialSync={initialSync}
       />

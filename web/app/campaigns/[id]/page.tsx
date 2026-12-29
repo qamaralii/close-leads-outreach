@@ -30,7 +30,7 @@ export default async function Page({
     db
       .from("campaigns")
       .select(
-        "id,status,revision,is_html,app_request,send_mode,scheduled_at,timezone,sender_connection_id,sender_entity_snapshot,sender_account_snapshot,sender_mailbox_snapshot,expected_recipient_count,preview_exclusions,created_at,default_cc,default_attachment_ids,inline_attachment_ids",
+        "id,status,revision,is_html,app_request,source_campaign_id,send_mode,scheduled_at,timezone,sender_connection_id,sender_entity_snapshot,sender_account_snapshot,sender_mailbox_snapshot,expected_recipient_count,preview_exclusions,created_at,default_cc,default_attachment_ids,inline_attachment_ids",
       )
       .eq("id", id)
       .eq("created_by", user.id)
@@ -76,11 +76,23 @@ export default async function Page({
   ];
   let files: Attachment[] = [],
     attachmentError = false;
-  try {
-    files = await loadAttachments(user.id, fileIds);
-  } catch {
-    attachmentError = true;
-  }
+  const [filesOutcome, sourceCampaignRes] = await Promise.all([
+    loadAttachments(user.id, fileIds).then(
+      data => ({ ok: true as const, data }),
+      () => ({ ok: false as const, data: [] as Attachment[] }),
+    ),
+    campaign.source_campaign_id
+      ? db
+          .from("campaigns")
+          .select("id,subject_template")
+          .eq("id", campaign.source_campaign_id)
+          .eq("created_by", user.id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  if (filesOutcome.ok) files = filesOutcome.data;
+  else attachmentError = true;
+  const sourceCampaign = sourceCampaignRes.data as { id: string; subject_template: string } | null;
   const inlineFiles = inlineIds
     .map(fileId => files.find(f => f.id === fileId))
     .filter((file): file is Attachment => Boolean(file));
@@ -93,6 +105,7 @@ export default async function Page({
     missing_or_invalid_email: "Missing or invalid email",
     suppressed: "Previously suppressed",
     close_unsubscribed: "Unsubscribed in Close",
+    already_sent_in_source: "Already sent in prior campaign",
     duplicate_email: "Duplicate email",
     missing_contact: "Contact no longer available",
     missing_placeholder_data: "Missing personalization data",
@@ -127,12 +140,22 @@ export default async function Page({
                   : "Track recipient-level status and inspect the exact saved emails."}
             </p>
           </div>
-          {campaign.status === "draft" && campaign.app_request && (
-            <Link className="button secondary" href={`/campaigns/${id}/edit`}>
-              <Icon name="edit" size={15} />
-              Edit campaign
+          <div className="row">
+            {campaign.status === "draft" && campaign.app_request && (
+              <Link className="button secondary" href={`/campaigns/${id}/edit`}>
+                <Icon name="edit" size={15} />
+                Edit campaign
+              </Link>
+            )}
+            <Link
+              className="button secondary"
+              href={`/compose?from=${id}`}
+              title="Create a new campaign from this one with previously sent contacts excluded by default"
+            >
+              <Icon name="copy" size={15} />
+              Duplicate campaign
             </Link>
-          )}
+          </div>
         </div>
 
         <section className="card">
@@ -173,6 +196,15 @@ export default async function Page({
                 <span>Scheduled start</span>
                 <strong>{formatSchedule(campaign.scheduled_at, campaign.timezone)}</strong>
                 <small>{campaign.timezone.replaceAll("_", " ")}</small>
+              </div>
+            )}
+            {sourceCampaign && (
+              <div>
+                <span>Duplicated from</span>
+                <strong>
+                  <Link href={`/campaigns/${sourceCampaign.id}`}>{sourceCampaign.subject_template}</Link>
+                </strong>
+                <small>Tracks prior sent recipients</small>
               </div>
             )}
           </div>

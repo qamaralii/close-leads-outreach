@@ -10,6 +10,7 @@ import {
   MAX_BULK_SELECT,
   pageRange,
   serializeContactFilters,
+  type CampaignLineageSummary,
   type ContactFilters,
   type ContactRow,
   type ContactSort,
@@ -45,12 +46,25 @@ import {
 } from "@/lib/preview";
 
 type Contact = ContactRow;
+export type DuplicateSource = {
+  lineage: CampaignLineageSummary;
+  subject: string;
+  body: string;
+  isHtml: boolean;
+  cc: string[];
+  attachmentIds: string[];
+  inlineAttachmentIds: string[];
+};
+
 type Draft = {
   id: string;
   revision: number;
   requestId: string;
   leadIds: string[];
   allowUnsubscribedIds?: string[];
+  sourceCampaignId?: string;
+  excludePriorSent?: boolean;
+  sourceLineage?: CampaignLineageSummary | null;
   subject: string;
   body: string;
   isHtml?: boolean;
@@ -69,14 +83,21 @@ function formatSelectedLabel(name: string | null | undefined, email: string | nu
 
 export function Composer({
   draft,
+  duplicateSource,
   initialDirectory,
   initialSync,
 }: {
   draft?: Draft;
+  duplicateSource?: DuplicateSource;
   initialDirectory?: InitialDirectory;
   initialSync?: { job: SyncJob | null; lastSuccess: SyncJob | null };
 }) {
   const router = useRouter();
+  const lineage = duplicateSource?.lineage ?? draft?.sourceLineage ?? null;
+  const priorEmailSet = useMemo(() => new Set(lineage?.prior_emails ?? []), [lineage]);
+  const [excludePriorSent, setExcludePriorSent] = useState<boolean>(
+    duplicateSource ? true : Boolean(draft?.excludePriorSent && lineage),
+  );
   const [step, setStep] = useState<"contacts" | "compose">(draft ? "compose" : "contacts");
   const [contacts, setContacts] = useState<Contact[]>(initialDirectory?.contacts ?? []);
   const [selected, setSelected] = useState<string[]>(draft?.leadIds ?? []);
@@ -99,6 +120,18 @@ export function Composer({
       }),
     ),
   );
+  const [selectedEmails, setSelectedEmails] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      (draft?.savedContacts ?? []).flatMap(c => {
+        const norm = c.recipient_email?.trim().toLowerCase();
+        if (!norm) return [];
+        const entries: [string, string][] = [];
+        if (c.contact_key) entries.push([c.contact_key, norm]);
+        entries.push([c.close_lead_id, norm]);
+        return entries;
+      }),
+    ),
+  );
   const [filters, setFilters] = useState<ContactFilters>(EMPTY_CONTACT_FILTERS);
   const [page, setPage] = useState(0);
   const [count, setCount] = useState(initialDirectory?.count ?? 0);
@@ -116,17 +149,22 @@ export function Composer({
   const lastTextInputs = useRef({ q: "", title: "" });
   const syncCompleted = useCallback(() => setRetry(value => value + 1), []);
 
-  const [subject, setSubject] = useState(draft?.subject ?? "Hello {{company}}");
-  const [body, setBody] = useState(draft?.body ?? "Hi {{first_name}},\n\n");
-  const [isHtml, setIsHtml] = useState(Boolean(draft?.isHtml));
+  const [subject, setSubject] = useState(draft?.subject ?? duplicateSource?.subject ?? "Hello {{company}}");
+  const [body, setBody] = useState(draft?.body ?? duplicateSource?.body ?? "Hi {{first_name}},\n\n");
+  const [isHtml, setIsHtml] = useState(Boolean(draft?.isHtml ?? duplicateSource?.isHtml));
   const [htmlPane, setHtmlPane] = useState<"split" | "code" | "preview">("split");
-  const [inlineAttachmentIds, setInlineAttachmentIds] = useState<string[]>(draft?.inlineAttachmentIds ?? []);
+  const [inlineAttachmentIds, setInlineAttachmentIds] = useState<string[]>(
+    draft?.inlineAttachmentIds ?? duplicateSource?.inlineAttachmentIds ?? [],
+  );
   const [inlineFiles, setInlineFiles] = useState<Attachment[]>([]);
   const [inlineBusy, setInlineBusy] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importStatus, setImportStatus] = useState("");
   const [importError, setImportError] = useState("");
-  const [delivery, setDelivery] = useState<Delivery>({ cc: draft?.cc ?? [], attachmentIds: draft?.attachmentIds ?? [] });
+  const [delivery, setDelivery] = useState<Delivery>({
+    cc: draft?.cc ?? duplicateSource?.cc ?? [],
+    attachmentIds: draft?.attachmentIds ?? duplicateSource?.attachmentIds ?? [],
+  });
   const [deliveryBusy, setDeliveryBusy] = useState(false);
   const [requestId, setRequestId] = useState("");
   const [error, setError] = useState("");
@@ -142,6 +180,8 @@ export function Composer({
 
   const filterKey = useMemo(() => serializeContactFilters(filters).toString(), [filters]);
   const hasAnyFilter = useMemo(() => countActiveFilters(filters, true) > 0, [filters]);
+
+  const activeExcludeCampaign = lineage && excludePriorSent ? lineage.source_campaign_id : null;
 
   useEffect(() => {
     if (skipInitialFetch.current) {
@@ -165,6 +205,7 @@ export function Composer({
             direction,
             summary: needSummary ? "1" : "0",
             ...(needFacets ? { facets: "1" } : {}),
+            ...(activeExcludeCampaign ? { excludeCampaign: activeExcludeCampaign } : {}),
           }),
         );
         const response = await fetch(`/api/contacts?${params}`, { signal: controller.signal });
@@ -185,6 +226,15 @@ export function Composer({
             }
             return next;
           });
+          setSelectedEmails(current => {
+            const next = { ...current };
+            for (const contact of data.contacts as Contact[]) {
+              const key = contact.contact_key || contact.close_lead_id;
+              const norm = contact.email?.trim().toLowerCase();
+              if (norm && Object.hasOwn(next, key)) next[key] = norm;
+            }
+            return next;
+          });
         }
       } catch {
         if (!controller.signal.aborted) setContactError("Could not load contacts. Try again or sign in again.");
@@ -199,7 +249,7 @@ export function Composer({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, page, sort, direction, retry]);
+  }, [filterKey, activeExcludeCampaign, page, sort, direction, retry]);
 
   useEffect(() => {
     setPageJump(String(page + 1));
@@ -228,6 +278,41 @@ export function Composer({
     setRequestId(crypto.randomUUID());
   }
 
+  function toggleExcludePriorSent() {
+    if (!lineage) return;
+    const nextExclude = !excludePriorSent;
+    setExcludePriorSent(nextExclude);
+    setPage(0);
+    setBulkNotice("");
+    if (nextExclude && priorEmailSet.size > 0) {
+      const removedKeys = selected.filter(id => {
+        const norm = selectedEmails[id];
+        if (norm && priorEmailSet.has(norm)) return true;
+        const match = contacts.find(c => (c.contact_key || c.close_lead_id) === id || c.close_lead_id === id);
+        return Boolean(match?.email && priorEmailSet.has(match.email.trim().toLowerCase()));
+      });
+      if (removedKeys.length > 0) {
+        const removedSet = new Set(removedKeys);
+        setSelected(current => current.filter(id => !removedSet.has(id)));
+        setAllowUnsubscribedIds(current => current.filter(id => !removedSet.has(id)));
+        setSelectedDetails(current => {
+          const next = { ...current };
+          for (const key of removedKeys) delete next[key];
+          return next;
+        });
+        setSelectedEmails(current => {
+          const next = { ...current };
+          for (const key of removedKeys) delete next[key];
+          return next;
+        });
+        setBulkNotice(
+          `Excluded ${removedKeys.length} previously sent ${removedKeys.length === 1 ? "contact" : "contacts"} from your current selection.`,
+        );
+      }
+    }
+    edited();
+  }
+
   function isRowSelected(rowKey: string, closeLeadId?: string, isPrimary?: boolean) {
     return selected.includes(rowKey) || Boolean(isPrimary && closeLeadId && selected.includes(closeLeadId));
   }
@@ -237,6 +322,11 @@ export function Composer({
     setSelected(current => current.filter(id => id !== rowKey && !(legacy && id === closeLeadId)));
     setAllowUnsubscribedIds(current => current.filter(id => id !== rowKey && !(legacy && id === closeLeadId)));
     setSelectedDetails(current => {
+      const next = { ...current };
+      delete next[rowKey];
+      return next;
+    });
+    setSelectedEmails(current => {
       const next = { ...current };
       delete next[rowKey];
       return next;
@@ -275,15 +365,17 @@ export function Composer({
     }
     setSelected(current => (current.includes(rowKey) ? current : [...current, rowKey]));
     setSelectedDetails(current => ({ ...current, [rowKey]: label }));
+    setSelectedEmails(current => ({ ...current, [rowKey]: target.email!.trim().toLowerCase() }));
     edited();
   }
 
   function confirmIncludeUnsubscribed() {
     if (!unsubConfirm) return;
-    const { key, label } = unsubConfirm;
+    const { key, label, email } = unsubConfirm;
     setSelected(current => (current.includes(key) || current.length >= MAX_BULK_SELECT ? current : [...current, key]));
     setAllowUnsubscribedIds(current => (current.includes(key) ? current : [...current, key]));
     setSelectedDetails(current => ({ ...current, [key]: label }));
+    setSelectedEmails(current => ({ ...current, [key]: email.trim().toLowerCase() }));
     setUnsubConfirm(null);
     edited();
   }
@@ -305,6 +397,7 @@ export function Composer({
       const existing = new Set(selected);
       const nextSelected = [...selected];
       const nextDetails = { ...selectedDetails };
+      const nextEmails = { ...selectedEmails };
       let added = 0;
       for (const c of eligibleOnPage) {
         const key = c.contact_key || c.close_lead_id;
@@ -313,11 +406,13 @@ export function Composer({
         existing.add(key);
         nextSelected.push(key);
         nextDetails[key] = formatSelectedLabel(c.contact_name, c.email, key);
+        if (c.email) nextEmails[key] = c.email.trim().toLowerCase();
         added += 1;
       }
       if (added > 0) {
         setSelected(nextSelected);
         setSelectedDetails(nextDetails);
+        setSelectedEmails(nextEmails);
         edited();
       }
     } else {
@@ -333,6 +428,11 @@ export function Composer({
         for (const id of toRemove) delete next[id];
         return next;
       });
+      setSelectedEmails(current => {
+        const next = { ...current };
+        for (const id of toRemove) delete next[id];
+        return next;
+      });
       edited();
     }
   }
@@ -342,7 +442,14 @@ export function Composer({
     setBulkNotice("");
     setContactError("");
     try {
-      const params = serializeContactFilters(filters, new URLSearchParams({ sort, direction }));
+      const params = serializeContactFilters(
+        filters,
+        new URLSearchParams({
+          sort,
+          direction,
+          ...(activeExcludeCampaign ? { excludeCampaign: activeExcludeCampaign } : {}),
+        }),
+      );
       const response = await fetch(`/api/contacts/select?${params}`, { cache: "no-store" });
       if (!response.ok) throw Error();
       const data = (await response.json()) as {
@@ -353,6 +460,7 @@ export function Composer({
       const existing = new Set(selected);
       const nextSelected = [...selected];
       const nextDetails = { ...selectedDetails };
+      const nextEmails = { ...selectedEmails };
       let added = 0;
       let hitCap = false;
       for (const c of data.contacts) {
@@ -365,11 +473,13 @@ export function Composer({
         existing.add(key);
         nextSelected.push(key);
         nextDetails[key] = formatSelectedLabel(c.contact_name, c.email, key);
+        if (c.email) nextEmails[key] = c.email.trim().toLowerCase();
         added += 1;
       }
       if (added > 0) {
         setSelected(nextSelected);
         setSelectedDetails(nextDetails);
+        setSelectedEmails(nextEmails);
         edited();
       }
       if (data.totalEligible === 0) {
@@ -559,6 +669,7 @@ export function Composer({
         requestId: draft?.requestId ?? requestId,
         leadIds: selected,
         allowUnsubscribedIds: allowUnsubscribedIds.filter(id => selectedSet.has(id)),
+        ...(lineage ? { sourceCampaignId: lineage.source_campaign_id, excludePriorSent } : {}),
         subject,
         body,
         isHtml,
@@ -635,13 +746,56 @@ export function Composer({
       {/* STEP 1: Full-Width Contact Directory */}
       {step === "contacts" && (
         <>
+          {lineage && (
+            <div className={`duplicate-banner${excludePriorSent ? " is-excluding" : ""}`} role="region" aria-label="Duplicated campaign tracking">
+              <div className="duplicate-banner-info">
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="tag tag-brand">
+                    <Icon name="copy" size={12} />
+                    Wave {lineage.chain_depth + 1}
+                  </span>
+                  <strong>Duplicated from “{lineage.source_subject}”</strong>
+                </div>
+                <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                  {lineage.prior_email_count === 0
+                    ? "No contacts have been sent or scheduled in the original campaign chain yet."
+                    : excludePriorSent
+                      ? `Excluding ${lineage.prior_email_count.toLocaleString()} ${lineage.prior_email_count === 1 ? "contact" : "contacts"} already sent or scheduled across ${lineage.chain_depth === 1 ? "the original campaign" : `all ${lineage.chain_depth} prior waves`}.`
+                      : `Showing ${lineage.prior_email_count.toLocaleString()} previously sent ${lineage.prior_email_count === 1 ? "contact" : "contacts"} (tagged “Sent before”).`}
+                </p>
+              </div>
+              <div className="row">
+                {lineage.prior_email_count > 0 && (
+                  <button
+                    type="button"
+                    className={excludePriorSent ? "secondary small" : "small"}
+                    disabled={pending || bulkPending}
+                    onClick={toggleExcludePriorSent}
+                  >
+                    {excludePriorSent
+                      ? `Include ${lineage.prior_email_count.toLocaleString()} prior sent`
+                      : `Exclude ${lineage.prior_email_count.toLocaleString()} prior sent`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="quiet small"
+                  onClick={() => setStep("compose")}
+                >
+                  Edit copied message
+                  <Icon name="arrowRight" size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <section className="card flush" aria-label="Select contacts">
             <SyncControls
               onCompleted={syncCompleted}
               initialSync={initialSync}
               summary={summary}
               matchingCount={count}
-              filtered={hasAnyFilter}
+              filtered={hasAnyFilter || Boolean(activeExcludeCampaign)}
             />
 
             <ContactFilterBar
@@ -691,6 +845,7 @@ export function Composer({
                         setSelected([]);
                         setAllowUnsubscribedIds([]);
                         setSelectedDetails({});
+                        setSelectedEmails({});
                         setBulkNotice("");
                         edited();
                       }}
@@ -846,6 +1001,11 @@ export function Composer({
                               {c.is_unsubscribed && (
                                 <span className="tag tag-unsub" title="Marked unsubscribed in Close CRM">
                                   Unsubscribed
+                                </span>
+                              )}
+                              {lineage && !excludePriorSent && c.email && priorEmailSet.has(c.email.trim().toLowerCase()) && (
+                                <span className="tag tag-prior" title="Already sent or scheduled in the original campaign chain">
+                                  Sent before
                                 </span>
                               )}
                             </span>
@@ -1004,6 +1164,7 @@ export function Composer({
                     setSelected([]);
                     setAllowUnsubscribedIds([]);
                     setSelectedDetails({});
+                    setSelectedEmails({});
                     setBulkNotice("");
                     edited();
                   }}

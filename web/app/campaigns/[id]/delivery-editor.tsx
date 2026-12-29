@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { editDelivery } from "../../actions";
 import { DeliveryFields } from "../../delivery-fields";
+import { SelectMenu } from "../../select-menu";
 import { useReview } from "./message";
 import { effectiveDelivery, type Delivery } from "@/lib/delivery";
 
@@ -60,36 +61,40 @@ export function RecipientDeliveryEditor({
     <div className="stage-edit-panel">
       <h3>Delivery overrides for {to}</h3>
       <div className="schedule-grid" style={{ marginTop: 10 }}>
-        <label htmlFor={`${fieldId}-cc`}>
-          CC source
-          <select
+        <div className="filter-field" style={{ marginBottom: 14 }}>
+          <label htmlFor={`${fieldId}-cc`} style={{ margin: 0 }}>CC source</label>
+          <SelectMenu<"default" | "custom">
             id={`${fieldId}-cc`}
+            ariaLabel="CC source"
             disabled={pending || busy}
             value={cc === null ? "default" : "custom"}
-            onChange={e => {
-              setCc(e.target.value === "default" ? null : [...actual.cc]);
+            onChange={next => {
+              setCc(next === "default" ? null : [...actual.cc]);
               changed();
             }}
-          >
-            <option value="default">Use campaign defaults</option>
-            <option value="custom">Customize CC</option>
-          </select>
-        </label>
-        <label htmlFor={`${fieldId}-attachments`}>
-          Attachment source
-          <select
+            options={[
+              { value: "default", label: "Use campaign defaults" },
+              { value: "custom", label: "Customize CC" },
+            ]}
+          />
+        </div>
+        <div className="filter-field" style={{ marginBottom: 14 }}>
+          <label htmlFor={`${fieldId}-attachments`} style={{ margin: 0 }}>Attachment source</label>
+          <SelectMenu<"default" | "custom">
             id={`${fieldId}-attachments`}
+            ariaLabel="Attachment source"
             disabled={pending || busy}
             value={ids === null ? "default" : "custom"}
-            onChange={e => {
-              setIds(e.target.value === "default" ? null : [...actual.attachmentIds]);
+            onChange={next => {
+              setIds(next === "default" ? null : [...actual.attachmentIds]);
               changed();
             }}
-          >
-            <option value="default">Use campaign defaults</option>
-            <option value="custom">Customize attachments</option>
-          </select>
-        </label>
+            options={[
+              { value: "default", label: "Use campaign defaults" },
+              { value: "custom", label: "Customize attachments" },
+            ]}
+          />
+        </div>
       </div>
 
       <DeliveryFields

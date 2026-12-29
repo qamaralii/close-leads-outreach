@@ -136,6 +136,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
                   <th>Status</th>
                   <th className="num">Recipients</th>
                   <th>Scheduled start</th>
+                  <th className="num">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -170,6 +171,16 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
                       ) : (
                         <span className="muted">—</span>
                       )}
+                    </td>
+                    <td className="num">
+                      <Link
+                        className="button secondary small"
+                        href={`/compose?from=${c.id}`}
+                        title="Duplicate campaign & exclude previously sent contacts"
+                      >
+                        <Icon name="copy" size={14} />
+                        Duplicate
+                      </Link>
                     </td>
                   </tr>
                 ))}

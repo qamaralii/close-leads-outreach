@@ -11,6 +11,7 @@ import {
   type SortDirection,
 } from "@/lib/contact-directory";
 import { Icon } from "../icons";
+import { SelectMenu } from "../select-menu";
 
 type MultiKey =
   | "leadStatus"
@@ -258,28 +259,35 @@ export function ContactFilterBar({
           </label>
         </div>
 
-        <label className="sort-field">
-          Sort by
-          <select
+        <div className="sort-field">
+          <span className="filter-field-label">Sort by</span>
+          <SelectMenu<ContactSort>
+            ariaLabel="Sort by"
             value={sort}
-            onChange={e => {
-              const next = e.target.value as ContactSort;
+            onChange={next => {
               onChangeSort(next);
               onChangeDirection(next === "created" ? "desc" : "asc");
             }}
-          >
-            <option value="name">Name</option>
-            <option value="company">Company</option>
-            <option value="created">Created in Close</option>
-          </select>
-        </label>
-        <label className="order-field">
-          Order
-          <select value={direction} onChange={e => onChangeDirection(e.target.value as SortDirection)}>
-            <option value="asc">{sort === "created" ? "Oldest first" : "A–Z"}</option>
-            <option value="desc">{sort === "created" ? "Newest first" : "Z–A"}</option>
-          </select>
-        </label>
+            options={[
+              { value: "name", label: "Name" },
+              { value: "company", label: "Company" },
+              { value: "created", label: "Created in Close" },
+            ]}
+          />
+        </div>
+        <div className="order-field">
+          <span className="filter-field-label">Order</span>
+          <SelectMenu<SortDirection>
+            ariaLabel="Order"
+            value={direction}
+            align="right"
+            onChange={onChangeDirection}
+            options={[
+              { value: "asc", label: sort === "created" ? "Oldest first" : "A–Z" },
+              { value: "desc", label: sort === "created" ? "Newest first" : "Z–A" },
+            ]}
+          />
+        </div>
       </div>
 
       {expanded && (
@@ -339,22 +347,25 @@ export function ContactFilterBar({
                   formatOption={formatOppStatus}
                 />
               </div>
-              <label className="filter-field">
+              <div className="filter-field">
                 <span className="filter-field-label">Has opportunity</span>
-                <select
+                <SelectMenu<ContactFilters["hasOpportunity"]>
+                  ariaLabel="Has opportunity"
                   value={filters.hasOpportunity}
-                  onChange={e =>
+                  active={filters.hasOpportunity !== "any"}
+                  onChange={next =>
                     onChangeFilters({
                       ...filters,
-                      hasOpportunity: e.target.value as ContactFilters["hasOpportunity"],
+                      hasOpportunity: next,
                     })
                   }
-                >
-                  <option value="any">Any</option>
-                  <option value="yes">Has opportunity</option>
-                  <option value="no">No opportunity</option>
-                </select>
-              </label>
+                  options={[
+                    { value: "any", label: "Any" },
+                    { value: "yes", label: "Has opportunity" },
+                    { value: "no", label: "No opportunity" },
+                  ]}
+                />
+              </div>
               <div className="filter-field">
                 <span className="filter-field-label">Country</span>
                 <MultiSelectPopover

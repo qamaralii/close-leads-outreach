@@ -75,6 +75,23 @@ export type InitialDirectory = {
   facets: DirectoryFacets | null;
 };
 
+export type CampaignLineageSummary = {
+  source_campaign_id: string;
+  source_subject: string;
+  source_status: string;
+  source_created_at: string;
+  chain_depth: number;
+  prior_email_count: number;
+  prior_emails: string[];
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseExcludeCampaignId(params: URLSearchParams): string | null {
+  const raw = (params.get("excludeCampaign") ?? "").trim();
+  return UUID_RE.test(raw) ? raw : null;
+}
+
 export type ContactFilters = {
   q: string;
   hasEmail: boolean;
@@ -267,15 +284,22 @@ function resolveOrdering(params: URLSearchParams) {
   return { column, ascending };
 }
 
+function baseDirectorySource(db: SupabaseClient, excludeCampaignId: string | null, columns: string) {
+  if (excludeCampaignId) {
+    return db
+      .rpc("close_contact_directory_excluding_campaign", { p_source_campaign_id: excludeCampaignId }, { count: "exact" })
+      .select(columns);
+  }
+  return db.from("close_contact_directory").select(columns, { count: "exact" });
+}
+
 export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParams) {
   const raw = Number(params.get("page") ?? 0);
   const page = Number.isSafeInteger(raw) && raw >= 0 ? Math.min(raw, 10000) : 0;
   const { column, ascending } = resolveOrdering(params);
   const filters = parseContactFilters(params);
-  const query = applyContactFilters(
-    db.from("close_contact_directory").select(DIRECTORY_SELECT_COLUMNS, { count: "exact" }),
-    filters,
-  );
+  const excludeCampaignId = parseExcludeCampaignId(params);
+  const query = applyContactFilters(baseDirectorySource(db, excludeCampaignId, DIRECTORY_SELECT_COLUMNS), filters);
   return query
     .order(column, { ascending, nullsFirst: false })
     .order("contact_key", { ascending: true })
@@ -285,15 +309,36 @@ export function contactDirectoryQuery(db: SupabaseClient, params: URLSearchParam
 export function contactSelectionQuery(db: SupabaseClient, params: URLSearchParams) {
   const { column, ascending } = resolveOrdering(params);
   const filters = parseContactFilters(params);
+  const excludeCampaignId = parseExcludeCampaignId(params);
   // Bulk selection always requires a non-empty email and never silently selects unsubscribed contacts.
   const query = applyContactFilters(
-    db.from("close_contact_directory").select("contact_key,close_lead_id,contact_name,email", { count: "exact" }),
+    baseDirectorySource(db, excludeCampaignId, "contact_key,close_lead_id,contact_name,email"),
     { ...filters, hasEmail: true, hideUnsubscribed: true },
   );
   return query
     .order(column, { ascending, nullsFirst: false })
     .order("contact_key", { ascending: true })
     .range(0, MAX_BULK_SELECT - 1);
+}
+
+export async function loadCampaignLineageSummary(
+  db: SupabaseClient,
+  sourceCampaignId: string,
+): Promise<CampaignLineageSummary | null> {
+  if (!UUID_RE.test(sourceCampaignId)) return null;
+  const { data, error } = await db.rpc("get_campaign_lineage_summary", { p_source_campaign_id: sourceCampaignId });
+  if (error || !data || typeof data !== "object") return null;
+  const obj = data as Record<string, unknown>;
+  if (typeof obj.source_campaign_id !== "string") return null;
+  return {
+    source_campaign_id: obj.source_campaign_id,
+    source_subject: typeof obj.source_subject === "string" ? obj.source_subject : "",
+    source_status: typeof obj.source_status === "string" ? obj.source_status : "draft",
+    source_created_at: typeof obj.source_created_at === "string" ? obj.source_created_at : "",
+    chain_depth: typeof obj.chain_depth === "number" ? obj.chain_depth : 1,
+    prior_email_count: typeof obj.prior_email_count === "number" ? obj.prior_email_count : 0,
+    prior_emails: stringArray(obj.prior_emails).map(e => e.toLowerCase()),
+  };
 }
 
 function stringArray(value: unknown): string[] {

@@ -141,4 +141,20 @@ test("composable Close filters serialize, parse, and translate to PostgREST dire
   assert.equal(requested?.searchParams.get("is_unsubscribed"), "eq.false");
   assert.match(requested!.search, /email=not\.is\.null/);
   assert.match(requested!.search, /lead_status=in\./);
+
+  // excludeCampaign routes both directory and bulk selection through the server-side exclusion RPC
+  const sourceId = "11111111-1111-4111-8111-111111111111";
+  const excludedParams = new URLSearchParams({ excludeCampaign: sourceId, status: "HOT" });
+  await contactDirectoryQuery(db, excludedParams);
+  assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_excluding_campaign");
+  assert.match(requested!.search, /lead_status=in\./);
+
+  await contactSelectionQuery(db, excludedParams);
+  assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_excluding_campaign");
+  assert.equal(requested?.searchParams.get("limit"), "1000");
+  assert.equal(requested?.searchParams.get("is_unsubscribed"), "eq.false");
+
+  // Malformed excludeCampaign is safely ignored and falls back to normal table
+  await contactDirectoryQuery(db, new URLSearchParams({ excludeCampaign: "not-a-uuid" }));
+  assert.equal(requested?.pathname, "/rest/v1/close_contact_directory");
 });

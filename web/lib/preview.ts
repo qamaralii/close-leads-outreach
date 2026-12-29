@@ -23,6 +23,8 @@ export const requestSchema = z.object({
   requestId: z.uuid(),
   leadIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).min(1).max(1000),
   allowUnsubscribedIds: z.array(z.string().regex(/^(?:lead_[A-Za-z0-9]+|ce_[a-f0-9]{32})$/)).max(1000).default([]),
+  sourceCampaignId: z.uuid().optional(),
+  excludePriorSent: z.boolean().default(false),
   subject: z.string().min(1).max(998),
   body: z.string().min(1).max(MAX_HTML_BODY_LENGTH),
   isHtml: z.boolean().default(false),
@@ -169,13 +171,16 @@ export function resolvePreview(
     isHtml?: boolean;
     inlineAttachmentIds?: string[];
     allowUnsubscribedIds?: string[];
+    excludePriorSent?: boolean;
   },
   leads: Lead[],
   suppressions: Set<string>,
+  priorSentEmails: Set<string> = new Set(),
 ) {
   const isHtml = Boolean(input.isHtml);
   const inlineAttachmentIds = input.inlineAttachmentIds ?? [];
   const allowUnsubscribed = new Set(input.allowUnsubscribedIds ?? []);
+  const excludePriorSent = Boolean(input.excludePriorSent);
   checkText(input.subject, true);
   if (isHtml) validateHtmlEmail(input.body, inlineAttachmentIds);
   else checkText(input.body, false);
@@ -207,11 +212,13 @@ export function resolvePreview(
         ? "missing_or_invalid_email"
         : suppressions.has(email.toLowerCase())
           ? "suppressed"
-          : unsubscribedBlocked
-            ? "close_unsubscribed"
-            : seen.has(email.toLowerCase())
-              ? "duplicate_email"
-              : null;
+          : excludePriorSent && priorSentEmails.has(email.toLowerCase())
+            ? "already_sent_in_source"
+            : unsubscribedBlocked
+              ? "close_unsubscribed"
+              : seen.has(email.toLowerCase())
+                ? "duplicate_email"
+                : null;
     if (reason) { excluded.push({ close_lead_id: lead?.close_lead_id ?? id, reason }); continue; }
     seen.add(email!.toLowerCase());
     function render(text: string, subject: boolean) {

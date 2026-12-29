@@ -6,7 +6,7 @@ export async function GET(request: NextRequest) {
   const { db } = await requireMember();
   const { data, count, error } = await contactSelectionQuery(db, request.nextUrl.searchParams);
   if (error) return Response.json({ error: "Could not load matching contacts." }, { status: 500 });
-  const contacts = (data ?? []) as {
+  const contacts = (data ?? []) as unknown as {
     contact_key: string;
     close_lead_id: string;
     contact_name: string | null;

@@ -6,6 +6,7 @@ import { pageRange } from "@/lib/contact-directory";
 import { formatCredentialsText, generateStrongPassword, type TeamRole } from "@/lib/team";
 import { inviteMember, resetMemberPassword, sendResetLink, updateMemberAccess, type InviteMemberResult } from "./actions";
 import { Icon } from "../../icons";
+import { SelectMenu } from "../../select-menu";
 
 export type TeamMemberRow = {
   user_id: string;
@@ -211,13 +212,18 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
                 Work email
                 <input name="email" type="email" required maxLength={254} placeholder="teammate@intugle.ai" />
               </label>
-              <label>
-                Role
-                <select name="role" defaultValue="member">
-                  <option value="member">Member — compose &amp; send campaigns</option>
-                  <option value="admin">Admin — campaigns + invite &amp; manage team</option>
-                </select>
-              </label>
+              <div className="filter-field" style={{ marginBottom: 14 }}>
+                <span className="filter-field-label" style={{ color: "var(--text)", fontSize: 13.5 }}>Role</span>
+                <SelectMenu<TeamRole>
+                  name="role"
+                  ariaLabel="Role"
+                  defaultValue="member"
+                  options={[
+                    { value: "member", label: "Member", hint: "Compose & send campaigns" },
+                    { value: "admin", label: "Admin", hint: "Campaigns + invite & manage team" },
+                  ]}
+                />
+              </div>
               <label className="team-pwd-col">
                 Temporary password <span className="muted" style={{ fontWeight: 400 }}>(min 12 chars)</span>
                 <div className="pwd-field">
@@ -356,16 +362,17 @@ export function TeamPanel({ members, currentUserId }: { members: TeamMemberRow[]
                       {isSelf ? (
                         <span className="tag tag-brand">Admin</span>
                       ) : (
-                        <select
-                          aria-label={`Role for ${m.email}`}
+                        <SelectMenu<TeamRole>
+                          ariaLabel={`Role for ${m.email}`}
                           value={m.role}
                           disabled={rowBusy}
-                          onChange={e => handleRoleChange(m, e.target.value as TeamRole)}
-                          style={{ width: "auto", minWidth: 108, margin: 0, padding: "5px 28px 5px 10px", fontSize: 13 }}
-                        >
-                          <option value="member">Member</option>
-                          <option value="admin">Admin</option>
-                        </select>
+                          compact
+                          onChange={next => handleRoleChange(m, next)}
+                          options={[
+                            { value: "member", label: "Member" },
+                            { value: "admin", label: "Admin" },
+                          ]}
+                        />
                       )}
                     </td>
                     <td>

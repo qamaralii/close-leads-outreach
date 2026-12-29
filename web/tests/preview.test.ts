@@ -161,3 +161,27 @@ test("Close is_unsubscribed contacts auto-exclude unless explicitly overridden i
   const overrideParsed = requestSchema.parse({ ...input, allowUnsubscribedIds: [keyA] });
   assert.deepEqual(overrideParsed.allowUnsubscribedIds, [keyA]);
 });
+
+test("duplicated campaign excludes prior sent emails by default and allows including them when excludePriorSent is false", () => {
+  const keyA = "ce_" + "3".repeat(32);
+  const keyB = "ce_" + "4".repeat(32);
+  const sourceId = "11111111-1111-4111-8111-111111111111";
+  const rows: Lead[] = [
+    { contact_key: keyA, close_lead_id: "lead_A", company_name: "Acme", contact_name: "Ada Smith", first_name: "Ada", email: "Ada@acme.com" },
+    { contact_key: keyB, close_lead_id: "lead_B", company_name: "Beta", contact_name: "Bob Jones", first_name: "Bob", email: "bob@beta.com" },
+  ];
+  const prior = new Set(["ada@acme.com"]);
+
+  const excluded = resolvePreview({ ...input, leadIds: [keyA, keyB], excludePriorSent: true }, rows, new Set(), prior);
+  assert.deepEqual(excluded.recipients.map(r => r.recipient_email), ["bob@beta.com"]);
+  assert.deepEqual(excluded.excluded, [{ close_lead_id: "lead_A", reason: "already_sent_in_source" }]);
+
+  const included = resolvePreview({ ...input, leadIds: [keyA, keyB], excludePriorSent: false }, rows, new Set(), prior);
+  assert.deepEqual(included.recipients.map(r => r.recipient_email), ["Ada@acme.com", "bob@beta.com"]);
+  assert.deepEqual(included.excluded, []);
+
+  const parsed = requestSchema.parse({ ...input, sourceCampaignId: sourceId, excludePriorSent: true });
+  assert.equal(parsed.sourceCampaignId, sourceId);
+  assert.equal(parsed.excludePriorSent, true);
+  assert.equal(requestSchema.safeParse({ ...input, sourceCampaignId: "not-a-uuid" }).success, false);
+});

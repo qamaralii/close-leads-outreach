@@ -34,7 +34,7 @@ export async function prepare(input: unknown): Promise<{ error?: string; campaig
     p_subject_template: request.subject, p_body_template: request.body,
     p_recipients: resolved.recipients, p_app_request: request, p_exclusions: resolved.excluded,
   });
-  if (error || typeof id !== "string") return { error: error?.message.includes("25 MB") ? "Combined attachments and inline visuals exceed 25 MB per email." : error?.message.includes("Inline visual") ? error.message : "Preview save could not be confirmed. Retry unchanged input; the same request ID will be retained." };
+  if (error || typeof id !== "string") return { error: error?.message.includes("25 MB") ? "Combined attachments and inline visuals exceed 25 MB per email." : error?.message.includes("Inline visual") ? error.message : error?.message.includes("Source campaign unavailable") ? "Original campaign is no longer available." : "Preview save could not be confirmed. Retry unchanged input; the same request ID will be retained." };
   revalidatePath("/");
   return { campaignId: id };
 }
@@ -55,8 +55,9 @@ async function resolveRequest(
   const legacyLeadBatches = chunk(request.leadIds.filter(id => id.startsWith("lead_")), 200);
 
   let leads: Lead[];
+  const priorSentEmails = new Set<string>();
   try {
-    const [, contactResults, legacyResults] = await Promise.all([
+    const [, contactResults, legacyResults, priorRows] = await Promise.all([
       validateAttachments(userId, request.attachmentIds, request.inlineAttachmentIds),
       Promise.all(
         contactKeyBatches.map(async batch => {
@@ -86,8 +87,17 @@ async function resolveRequest(
           return data as Lead[];
         }),
       ),
+      request.sourceCampaignId && request.excludePriorSent
+        ? db.rpc("get_campaign_lineage_prior_emails", { p_source_campaign_id: request.sourceCampaignId }).then(res => {
+            if (res.error) throw Error("Could not check prior campaign recipients.");
+            return (res.data ?? []) as { normalized_email: string }[];
+          })
+        : Promise.resolve([] as { normalized_email: string }[]),
     ]);
     leads = [...contactResults.flat(), ...legacyResults.flat()];
+    for (const row of priorRows) {
+      if (row.normalized_email) priorSentEmails.add(row.normalized_email.toLowerCase());
+    }
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Contact lookup failed." };
   }
@@ -114,7 +124,7 @@ async function resolveRequest(
 
   let resolved;
   if (request.cc.some(address => suppressed.has(address))) return { error: "A CC address is suppressed. Remove it before creating a preview." };
-  try { resolved = resolvePreview(request, leads, suppressed); }
+  try { resolved = resolvePreview(request, leads, suppressed, priorSentEmails); }
   catch (error) { return { error: error instanceof Error ? error.message : "Preview resolution failed." }; }
   return resolved;
 }

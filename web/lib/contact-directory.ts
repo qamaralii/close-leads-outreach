@@ -164,6 +164,8 @@ const DIRECTORY_SELECT_COLUMNS = [
   "html_url",
   "company_url",
   "close_created_at",
+  "name_sort",
+  "company_sort",
 ].join(",");
 
 function sanitizePattern(raw: string | null): string {
@@ -310,9 +312,14 @@ export function contactSelectionQuery(db: SupabaseClient, params: URLSearchParam
   const { column, ascending } = resolveOrdering(params);
   const filters = parseContactFilters(params);
   const excludeCampaignId = parseExcludeCampaignId(params);
+  // Include sort columns in select so PostgREST RPC order() resolves cleanly.
   // Bulk selection always requires a non-empty email and never silently selects unsubscribed contacts.
   const query = applyContactFilters(
-    baseDirectorySource(db, excludeCampaignId, "contact_key,close_lead_id,contact_name,email"),
+    baseDirectorySource(
+      db,
+      excludeCampaignId,
+      "contact_key,close_lead_id,contact_name,email,name_sort,company_sort,close_created_at",
+    ),
     { ...filters, hasEmail: true, hideUnsubscribed: true },
   );
   return query

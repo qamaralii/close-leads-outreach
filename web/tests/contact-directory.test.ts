@@ -148,11 +148,17 @@ test("composable Close filters serialize, parse, and translate to PostgREST dire
   await contactDirectoryQuery(db, excludedParams);
   assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_excluding_campaign");
   assert.match(requested!.search, /lead_status=in\./);
+  assert.match(requested!.searchParams.get("select")!, /name_sort/);
+  assert.match(requested!.searchParams.get("select")!, /company_sort/);
+  assert.match(requested!.searchParams.get("select")!, /close_created_at/);
 
   await contactSelectionQuery(db, excludedParams);
   assert.equal(requested?.pathname, "/rest/v1/rpc/close_contact_directory_excluding_campaign");
   assert.equal(requested?.searchParams.get("limit"), "1000");
   assert.equal(requested?.searchParams.get("is_unsubscribed"), "eq.false");
+  assert.match(requested!.searchParams.get("select")!, /name_sort/);
+  assert.match(requested!.searchParams.get("select")!, /company_sort/);
+  assert.match(requested!.searchParams.get("select")!, /close_created_at/);
 
   // Malformed excludeCampaign is safely ignored and falls back to normal table
   await contactDirectoryQuery(db, new URLSearchParams({ excludeCampaign: "not-a-uuid" }));
